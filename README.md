@@ -1,1 +1,79 @@
-# Kert-Multivendor-Marketplace
+# Kert Multivendor Marketplace
+
+Kert is planned as a US and UK clothing marketplace for ready-made items and custom services. See [requirements and development plan](docs/requirements-and-development-plan.md).
+
+## Current state
+
+- The root storefront is a **prototype**, with illustrative listings and client-side filters. The account page connects to the API when both are served by the local Node service; marketplace listings remain sample data.
+- `server/` and `db/` provide an **early backend foundation**, not a production-ready marketplace: accounts, password-based login, database-backed sessions, roles, seller applications, staff review, stores, audit events, a basic catalog API and an initial custom-quote API. An initial account and seller application interface is included, as well as a basic staff review screen. Catalog listing management is API-only; the storefront still uses illustrative data. No payments, email verification, password reset or seller store-management interface is implemented.
+- The existing Vercel production deployment remains the static prototype. The repository now includes a serverless API entry point for a future **protected preview**; it is disabled by default and always disabled for production. Public build output contains only explicitly allowlisted frontend files.
+
+## Local setup
+
+Requires Node.js 22+ and PostgreSQL. Create a dedicated local database, copy `.env.example` to `.env`, and set `DATABASE_URL` and the exact `APP_ORIGIN` (no trailing slash). Never commit `.env` or credentials.
+
+```sh
+npm ci
+# Node reads .env via --env-file; do not use production credentials.
+node --env-file=.env server/migrate.js
+node --env-file=.env server/index.js
+# Visit http://localhost:3001/ and use the account link.
+# In another terminal, run the automated tests:
+npm test
+```
+
+The Node service serves the explicitly allowlisted storefront and account files alongside the API on port 3001 by default. Do not serve the repository root with a generic static server: it could expose local configuration or backend files. The existing Vercel production site has no active API. The prepared serverless entry is disabled by default and cannot accept production traffic; the catalog and quote APIs also have no user interface yet. `GET /api/health` is a process health check, not a database readiness check. All API responses are non-cacheable. A browser frontend must use credentials and the configured exact origin. Requests that modify authenticated state require the `X-CSRF-Token` returned at login/registration or `GET /api/auth/csrf` after a reload; requesting a new token invalidates the previous token for that session, including other tabs using that same session.
+
+## Foundation API
+
+- `POST /api/auth/register`: `{email, password, displayName}`; creates a buyer (client-supplied roles are ignored). Passwords must be at least 12 characters and at most 128 UTF-8 bytes. Email addresses are normalized to lowercase.
+- `POST /api/auth/login`: `{email, password}`; returns user and CSRF token, sets an HTTP-only, SameSite Strict session cookie.
+- `GET /api/auth/me`, `GET /api/auth/csrf`, `POST /api/auth/logout`.
+- `POST /api/seller-applications`: `{storeName, market: "US" | "UK", description}`; `GET /api/seller-applications/me` retrieves the caller's application. One application per account is currently supported; reapplication is not yet implemented.
+- `GET /api/admin/seller-applications`; `POST /api/admin/seller-applications/:id/decision` with `{decision: "approved" | "rejected", reason}`. Administrators and superadmins can review. Approval atomically creates a store, grants seller role and records an audit event. Rejected decisions are also audited.
+
+## Catalog API (early foundation)
+
+All authenticated write routes require a session and `X-CSRF-Token`. Only approved sellers with a store can manage their own listings. A listing starts as a draft; publishing is currently seller-controlled and does **not** implement administrator listing moderation.
+
+- `POST /api/seller/listings` creates a draft. Common fields: `kind` (`product` or `service`), `title`, `description`, and `category`. Products require `variants`, each with `name`, `size`, `color`, integer `priceMinor`, and integer `stock`. Services require `packages`, each with `name`, `description`, integer `priceMinor`, integer `deliveryDays`, and integer `revisions`. At least one variant or package is required.
+- `GET /api/seller/listings` lists up to 100 own listings; `POST /api/seller/listings/:id/publish` publishes an owned draft.
+- `GET /api/listings?market=US` or `?market=UK` returns published listings in that market. Optional `kind=product|service`, `limit` (1–100) and `offset` (0–10000) filter and paginate. `GET /api/listings/:id?market=US|UK` returns a published listing and its variants or packages only within the selected market.
+
+Prices are integer minor units: USD cents for US stores and GBP pence for UK stores. This initial pricing convention is a development assumption, not currency conversion or payment support. Market is inherited from the approved seller's store; market-scoped browsing does not verify buyer location or enforce domestic checkout, which has not been implemented. Listings cannot yet be edited, unpublished or moderated; photos, shipping, inventory reservation and transactional purchasing remain future work.
+
+## Custom-service quote API (early foundation)
+
+- `POST /api/quote-requests` accepts `{listingId, market, requirements}` for a published service in the chosen market. A seller cannot request a quote on their own listing. `GET /api/quote-requests/mine` lists the caller's requests and quote terms.
+- `GET /api/seller/quote-requests` lists requests for the authenticated seller's stores. `POST /api/seller/quote-requests/:id/quote` offers `{scope, priceMinor, deliveryDays, revisions, expiresAt}`; expiry is an ISO 8601 UTC timestamp within the next 90 days. Currency is set from the store market. Only one quote per request is currently allowed.
+- `POST /api/quotes/:id/respond` accepts `{decision: "accepted" | "declined"}` from the requesting buyer. Responses are atomic; expired offers cannot be accepted or declined. Accepted quote terms are retained but **do not create an order or take payment**.
+
+Requests are visible only to the buyer and the relevant seller through these endpoints. Do not include real measurements or other sensitive personal data in this prototype: encryption, retention, attachments, moderation access and privacy controls need further work. The selected market is client-supplied and is not proof of buyer location; cross-border eligibility still needs verification before any transactions. Expired offers remain stored as offered with a past expiry; replacement, withdrawal, cancellation and expiry cleanup are not implemented. There is no quote UI or notification delivery yet.
+
+Roles are checked against the database for every request, not trusted from the client. At this stage each user has one role; a seller retains the ability to use buyer functionality when that is built. No public route grants staff access. For local development only, create a normal account and manually grant it `superadmin` in the local database using an authenticated database administrator. Production staff provisioning, administrator permission assignment and auditing of role changes require a reviewed operational process and are not implemented.
+
+## Production readiness — important
+
+Do **not** deploy this API for real users yet. Email verification, password reset, MFA, persistent/shared rate limiting (the current limiter is per process and not reliable across replicas), account lockout/abuse response, session management, durable migrations, application re-submission, administrative permissions and audit coverage, security review, backups, monitoring, privacy/legal processes integration tests against PostgreSQL, and browser-level tests for the account UI remain to be completed. Tests include an in-memory test double and an embedded PGlite (PostgreSQL WASM) SQL/API suite. PGlite does not validate networked PostgreSQL, node-postgres transport, deployment infrastructure or concurrent database locking. An optional networked PostgreSQL suite is available as described below. Configure TLS, a trusted reverse proxy, origin, database security and a dedicated backend host before an eventual launch. The static preview should not be mistaken for a live purchasing platform.
+
+## Database integration tests
+
+`npm test` runs the unit tests and an isolated, in-memory PGlite PostgreSQL-engine suite, including seller approval, rejection, audit, transaction rollback, catalog permissions and market-scoped browsing. The networked PostgreSQL suite is skipped unless `TEST_DATABASE_URL` is set. To run it, use a **dedicated disposable test database**, never production:
+
+```sh
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/kert_test npm test
+```
+
+The test creates and drops a uniquely named schema and requires permission to do so. It checks concurrent decisions using separate PostgreSQL connections. It has not been run in this environment without a PostgreSQL server.
+
+## Vercel preview preparation
+
+The repository includes a Vercel catch-all function (`api/[...path].js`) and a static build that copies only public files to `public-build`. The API is intended only for a protected development preview, not production. Production API access is intentionally disabled.
+
+A Neon integration has been connected to the Kert Vercel project. The branch preview is configured with `APP_ORIGIN` (the exact branch-preview HTTPS origin) and `ENABLE_PREVIEW_API=true`; Neon provides `DATABASE_URL`. Its build applies the idempotent SQL migrations in the dedicated `kert_preview_4df54135` schema, within a transaction. The serverless API uses that same schema. The preview schema isolates application tables, but it is not a separate database, security boundary, or backup; verify Neon preview/production branches and credentials before using real data. Build migration applies only for this exact branch and preview environment. Do not use real personal information in this preview.
+
+Vercel preview hostnames can vary: requests from a different origin than `APP_ORIGIN` are rejected. Choose a stable protected branch-preview URL and configure the exact origin; revisit this design before wider use. The in-process rate limiter is not shared across serverless instances; the API cannot be treated as production-ready without distributed abuse controls, email verification, MFA, a security review and the remaining work above.
+
+## Media storage recommendation
+
+Use PostgreSQL for transactional marketplace data and metadata, not image bytes. For media, start with an object storage service such as Cloudflare R2 behind its CDN (Amazon S3 plus CloudFront is a strong alternative). Keep public listing images separate from private attachments; serve private files using short-lived authorized URLs. Use direct, narrowly scoped uploads, enforce size/type limits and malware scanning, strip sensitive metadata, generate optimized responsive variants, and use caching/versioned object keys. Limit who can upload and read, and configure backups, retention, deletion and monitoring. Capacity and performance depend on actual traffic, file sizes, caching, region and provider quotas; compare storage, request, CDN/egress and image-processing costs before committing. No storage provider has been provisioned or integrated yet.

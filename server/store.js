@@ -1,0 +1,108 @@
+const { randomUUID } = require('node:crypto');
+function createStore(pool) {
+  return {
+    async createUser({ email, passwordHash, displayName }) {
+      const result = await pool.query('INSERT INTO users (id,email,password_hash,display_name) VALUES ($1,$2,$3,$4) RETURNING id,email,display_name,role', [randomUUID(), email, passwordHash, displayName]);
+      return result.rows[0];
+    },
+    async findUserByEmail(email) { return (await pool.query('SELECT * FROM users WHERE email=$1', [email])).rows[0]; },
+    async createSession({ tokenHash, csrfHash, userId, expiresAt }) { await pool.query('INSERT INTO sessions (token_hash,csrf_hash,user_id,expires_at) VALUES ($1,$2,$3,$4)', [tokenHash, csrfHash, userId, expiresAt]); },
+    async findSession(tokenHash) {
+      return (await pool.query('SELECT s.csrf_hash,u.id,u.email,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()', [tokenHash])).rows[0];
+    },
+    async updateCsrf(tokenHash, csrfHash) { await pool.query('UPDATE sessions SET csrf_hash=$1 WHERE token_hash=$2 AND expires_at>now()', [csrfHash, tokenHash]); },
+    async deleteSession(tokenHash) { await pool.query('DELETE FROM sessions WHERE token_hash=$1', [tokenHash]); },
+    async createApplication(userId, input) {
+      return (await pool.query('INSERT INTO seller_applications (id,user_id,store_name,market,description) VALUES ($1,$2,$3,$4,$5) RETURNING id,store_name,market,description,status,created_at', [randomUUID(),userId,input.storeName,input.market,input.description])).rows[0];
+    },
+    async getApplication(userId) { return (await pool.query('SELECT id,store_name,market,description,status,decision_reason,created_at,decided_at FROM seller_applications WHERE user_id=$1', [userId])).rows[0]; },
+    async listApplications() { return (await pool.query("SELECT id,user_id,store_name,market,description,status,created_at FROM seller_applications WHERE status='pending' ORDER BY created_at LIMIT 100")).rows; },
+    async createListing(userId, input) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const store = (await client.query('SELECT id FROM stores WHERE owner_id=$1', [userId])).rows[0];
+        if (!store) { await client.query('ROLLBACK'); return null; }
+        const id = randomUUID();
+        const listing = (await client.query('INSERT INTO listings (id,store_id,kind,title,description,category) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,kind,title,description,category,status,created_at', [id,store.id,input.kind,input.title,input.description,input.category])).rows[0];
+        if (input.kind === 'product') {
+          for (const item of input.variants) await client.query('INSERT INTO product_variants (id,listing_id,name,size,color,price_minor,stock) VALUES ($1,$2,$3,$4,$5,$6,$7)', [randomUUID(),id,item.name,item.size,item.color,item.priceMinor,item.stock]);
+        } else {
+          for (const item of input.packages) await client.query('INSERT INTO service_packages (id,listing_id,name,description,price_minor,delivery_days,revisions) VALUES ($1,$2,$3,$4,$5,$6,$7)', [randomUUID(),id,item.name,item.description,item.priceMinor,item.deliveryDays,item.revisions]);
+        }
+        await client.query('COMMIT'); return listing;
+      } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    },
+    async listOwnListings(userId) {
+      return (await pool.query('SELECT l.id,l.kind,l.title,l.description,l.category,l.status,l.created_at,s.market FROM listings l JOIN stores s ON s.id=l.store_id WHERE s.owner_id=$1 ORDER BY l.created_at DESC LIMIT 100', [userId])).rows;
+    },
+    async publishListing(userId, listingId) {
+      return (await pool.query("UPDATE listings SET status='published',updated_at=now() WHERE id=$1 AND store_id IN (SELECT id FROM stores WHERE owner_id=$2) AND status='draft' RETURNING id,status", [listingId,userId])).rows[0];
+    },
+    async browseListings(market, kind, limit, offset) {
+      return (await pool.query("SELECT l.id,l.kind,l.title,l.description,l.category,l.created_at,s.name AS store_name,s.market,CASE WHEN s.market='US' THEN 'USD' ELSE 'GBP' END AS currency,CASE WHEN l.kind='product' THEN (SELECT min(price_minor) FROM product_variants WHERE listing_id=l.id) ELSE (SELECT min(price_minor) FROM service_packages WHERE listing_id=l.id) END AS starting_price_minor FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.status='published' AND s.market=$1 AND ($2::text IS NULL OR l.kind=$2) ORDER BY l.created_at DESC,l.id DESC LIMIT $3 OFFSET $4", [market,kind,limit,offset])).rows;
+    },
+    async getPublicListing(id, market) {
+      const listing = (await pool.query("SELECT l.id,l.kind,l.title,l.description,l.category,l.created_at,s.name AS store_name,s.market,CASE WHEN s.market='US' THEN 'USD' ELSE 'GBP' END AS currency FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$1 AND l.status='published' AND s.market=$2", [id,market])).rows[0];
+      if (!listing) return null;
+      if (listing.kind === 'product') listing.variants=(await pool.query('SELECT id,name,size,color,price_minor,stock FROM product_variants WHERE listing_id=$1 ORDER BY name,id', [id])).rows;
+      else listing.packages=(await pool.query('SELECT id,name,description,price_minor,delivery_days,revisions FROM service_packages WHERE listing_id=$1 ORDER BY price_minor,id', [id])).rows;
+      return listing;
+    },
+    async createQuoteRequest(buyerId, listingId, market, requirements) {
+      const result = await pool.query("INSERT INTO quote_requests (id,listing_id,buyer_id,market,requirements) SELECT $1,l.id,$2,s.market,$3 FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$4 AND l.kind='service' AND l.status='published' AND s.market=$5 AND s.owner_id<>$2 RETURNING id,listing_id,buyer_id,market,requirements,status,created_at", [randomUUID(),buyerId,requirements,listingId,market]);
+      return result.rows[0];
+    },
+    async listBuyerQuoteRequests(buyerId) {
+      return (await pool.query('SELECT r.id,r.listing_id,r.market,r.requirements,r.status,r.created_at,l.title,q.id AS quote_id,q.scope,q.price_minor,q.currency,q.delivery_days,q.revisions,q.expires_at,q.status AS quote_status FROM quote_requests r JOIN listings l ON l.id=r.listing_id LEFT JOIN quotes q ON q.request_id=r.id WHERE r.buyer_id=$1 ORDER BY r.created_at DESC LIMIT 100', [buyerId])).rows;
+    },
+    async listSellerQuoteRequests(sellerId) {
+      return (await pool.query('SELECT r.id,r.listing_id,r.market,r.requirements,r.status,r.created_at,l.title,q.id AS quote_id,q.scope,q.price_minor,q.currency,q.delivery_days,q.revisions,q.expires_at,q.status AS quote_status FROM quote_requests r JOIN listings l ON l.id=r.listing_id JOIN stores s ON s.id=l.store_id LEFT JOIN quotes q ON q.request_id=r.id WHERE s.owner_id=$1 ORDER BY r.created_at DESC LIMIT 100', [sellerId])).rows;
+    },
+    async createQuote(sellerId, requestId, input) {
+      const client=await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const request=(await client.query("SELECT r.*,s.owner_id FROM quote_requests r JOIN listings l ON l.id=r.listing_id JOIN stores s ON s.id=l.store_id WHERE r.id=$1 AND s.owner_id=$2 FOR UPDATE OF r", [requestId,sellerId])).rows[0];
+        if (!request || request.status !== 'open') { await client.query('ROLLBACK'); return null; }
+        const quote=(await client.query("INSERT INTO quotes (id,request_id,seller_id,scope,price_minor,currency,delivery_days,revisions,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,request_id,scope,price_minor,currency,delivery_days,revisions,expires_at,status,created_at", [randomUUID(),requestId,sellerId,input.scope,input.priceMinor,request.market==='US'?'USD':'GBP',input.deliveryDays,input.revisions,input.expiresAt])).rows[0];
+        await client.query("UPDATE quote_requests SET status='quoted' WHERE id=$1", [requestId]);
+        await client.query('COMMIT'); return quote;
+      } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    },
+    async respondToQuote(buyerId, quoteId, decision) {
+      const client=await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const quote=(await client.query("SELECT q.id,q.request_id,q.status,q.expires_at FROM quotes q JOIN quote_requests r ON r.id=q.request_id WHERE q.id=$1 AND r.buyer_id=$2 AND r.status='quoted' FOR UPDATE OF q,r", [quoteId,buyerId])).rows[0];
+        if (!quote || quote.status !== 'offered') { await client.query('ROLLBACK'); return null; }
+        // Evaluate expiry in the database at the decision point, not client time.
+        const updated=(await client.query("UPDATE quotes SET status=$1,responded_at=now() WHERE id=$2 AND status='offered' AND expires_at>clock_timestamp() RETURNING id,request_id,status,responded_at", [decision,quoteId])).rows[0];
+        if (!updated) { await client.query('ROLLBACK'); return null; }
+        await client.query('UPDATE quote_requests SET status=$1 WHERE id=$2', [decision,quote.request_id]);
+        await client.query('COMMIT'); return updated;
+      } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    },
+    async decideApplication(id, actorId, decision, reason) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await client.query('SELECT * FROM seller_applications WHERE id=$1 FOR UPDATE', [id]);
+        const app = result.rows[0];
+        if (!app || app.status !== 'pending') { await client.query('ROLLBACK'); return null; }
+        // Recheck the applicant role under a row lock before changing it.
+        const user = (await client.query('SELECT role FROM users WHERE id=$1 FOR UPDATE', [app.user_id])).rows[0];
+        if (!user || user.role !== 'buyer') { await client.query('ROLLBACK'); return null; }
+        await client.query('UPDATE seller_applications SET status=$1,decision_reason=$2,decided_by=$3,decided_at=now() WHERE id=$4', [decision,reason,actorId,id]);
+        if (decision === 'approved') {
+          await client.query('UPDATE users SET role=$1 WHERE id=$2', ['seller',app.user_id]);
+          await client.query('INSERT INTO stores (id,owner_id,name,market,description) VALUES ($1,$2,$3,$4,$5)', [randomUUID(),app.user_id,app.store_name,app.market,app.description]);
+        }
+        await client.query('INSERT INTO audit_events (id,actor_id,action,subject_id,details) VALUES ($1,$2,$3,$4,$5)', [randomUUID(),actorId,`seller_application.${decision}`,id,JSON.stringify({reason})]);
+        await client.query('COMMIT');
+        return { id, status: decision };
+      } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    }
+  };
+}
+module.exports = { createStore };

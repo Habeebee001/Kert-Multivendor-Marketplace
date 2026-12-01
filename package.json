@@ -1,0 +1,36 @@
+{
+  "name": "kert-marketplace",
+  "version": "1.0.0",
+  "description": "Kert marketplace foundation",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "migrate": "node server/migrate.js",
+    "test": "node --test",
+    "build": "node scripts/build-static.js && node scripts/migrate-preview.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Habeebee001/Kert-Multivendor-Marketplace.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/Habeebee001/Kert-Multivendor-Marketplace/issues"
+  },
+  "homepage": "https://github.com/Habeebee001/Kert-Multivendor-Marketplace#readme",
+  "dependencies": {
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^8.3.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "supertest": "^7.3.2"
+  },
+  "private": true
+}
