@@ -37,10 +37,12 @@
     $('#role-label').textContent = `Account role: ${user.role}`;
     $('#verification-label').textContent=user.emailVerified ? 'Email verified' : 'Email not verified';
     $('#send-verification').hidden=!!user.emailVerified;
-    $('#application-area').hidden = user.role !== 'buyer'; $('#seller-area').hidden = user.role !== 'seller';
-    $('#staff-area').hidden = !['administrator','superadmin'].includes(user.role);
-    if (user.role === 'buyer') await loadOwnApplication();
-    if (['administrator','superadmin'].includes(user.role)) await loadApplications();
+    const blocked=user.verificationRequired && !user.emailVerified;
+    $('#verification-guidance').hidden=!blocked;
+    $('#application-area').hidden = blocked || user.role !== 'buyer'; $('#seller-area').hidden = blocked || user.role !== 'seller';
+    $('#staff-area').hidden = blocked || !['administrator','superadmin'].includes(user.role);
+    if (!blocked && user.role === 'buyer') await loadOwnApplication();
+    if (!blocked && ['administrator','superadmin'].includes(user.role)) await loadApplications();
   }
   async function loadOwnApplication() {
     const { application } = await api('/api/seller-applications/me');

@@ -41,13 +41,13 @@
       box.append(el('p',info));
     });
     if(listing.kind==='service') {
-      if(!user) box.append(el('p','Sign in on the account page to request a quote.'));
+      if(!user || (user.verificationRequired && !user.emailVerified)) box.append(el('p','Sign in and verify your email on the account page to request a quote.'));
       else {
         const form=document.createElement('form'); field(form,'Describe your project (no sensitive personal information)','requirements','textarea',{required:true,minLength:10,maxLength:2000,rows:3});
         const submit=el('button','Request a custom quote'); submit.type='submit'; form.append(submit);
         form.addEventListener('submit',event=>{event.preventDefault();run(submit,async()=>{await api('/api/quote-requests',{method:'POST',body:{listingId:id,market,requirements:form.elements.requirements.value.trim()}});form.reset();message('Quote request submitted.');await loadBuyerQuotes();});}); box.append(form);
       }
-    } else if(user) {
+    } else if(user && !(user.verificationRequired && !user.emailVerified)) {
       const form=document.createElement('form'), select=document.createElement('select');select.name='variant';select.required=true;
       const label=el('label','Choose a variant');const empty=el('option','Select a variant');empty.value='';select.append(empty);
       listing.variants.forEach(v=>{const option=el('option',`${v.name} · ${v.size} · ${v.color} · ${money(v.price_minor,listing.currency)} · ${v.stock} available`);option.value=v.id;option.disabled=v.stock<1;select.append(option);});label.append(select);form.append(label);
@@ -88,11 +88,11 @@
     const terms=order.terms || {};card.append(el('p',order.kind==='product'?`${terms.variantName} · ${terms.size} · ${terms.color}`:`${terms.scope} · ${terms.deliveryDays} days · ${terms.revisions} revisions`));
     if(order.status==='pending') card.append(button(seller?'Decline test order':'Cancel test order',async()=>{if(!confirm(`${seller?'Decline':'Cancel'} this test order?`)) return;const path=seller?`/api/seller/test-orders/${encodeURIComponent(order.id)}/decline`:`/api/test-orders/${encodeURIComponent(order.id)}/cancel`;await api(path,{method:'POST'});await Promise.all([loadBuyerOrders(),...(user?.role==='seller'?[loadSellerOrders()]:[]),browse()]);message('Test order closed.');}));return card;
   }
-  async function loadBuyerOrders() {const box=$('#buyer-orders');box.replaceChildren();if(!user){box.append(el('p','Sign in to view test orders.'));return;}const {orders}=await api('/api/test-orders/mine');if(!orders.length)box.append(el('p','No test orders yet.'));orders.forEach(o=>box.append(orderCard(o,false)));}
+  async function loadBuyerOrders() {const box=$('#buyer-orders');box.replaceChildren();if(!user || (user.verificationRequired && !user.emailVerified)){box.append(el('p','Sign in and verify your email to view test orders.'));return;}const {orders}=await api('/api/test-orders/mine');if(!orders.length)box.append(el('p','No test orders yet.'));orders.forEach(o=>box.append(orderCard(o,false)));}
   async function loadSellerOrders() {const {orders}=await api('/api/seller/test-orders');const box=$('#seller-orders');box.replaceChildren();if(!orders.length)box.append(el('p','No incoming test orders.'));orders.forEach(o=>box.append(orderCard(o,true)));}
   async function loadBuyerQuotes() {
     const box=$('#buyer-quotes'); box.replaceChildren();
-    if(!user) { box.append(el('p','Sign in to see your quote requests.')); return; }
+    if(!user || (user.verificationRequired && !user.emailVerified)) { box.append(el('p','Sign in and verify your email to see quote requests.')); return; }
     const {requests}=await api('/api/quote-requests/mine'); if(!requests.length) box.append(el('p','No quote requests yet.'));
     requests.forEach(r=>box.append(quoteCard(r,false)));
   }
@@ -152,12 +152,14 @@
   $('#previous').addEventListener('click',()=>{offset=Math.max(0,offset-limit);run($('#previous'),browse);});$('#next').addEventListener('click',()=>{offset+=limit;run($('#next'),browse);});
   $('#refresh-quotes').addEventListener('click',()=>run($('#refresh-quotes'),loadBuyerQuotes));
   $('#refresh-orders').addEventListener('click',()=>run($('#refresh-orders'),loadBuyerOrders));
-  $('#refresh-seller').addEventListener('click',()=>run($('#refresh-seller'),async()=>{if(user?.role==='seller') await Promise.all([loadSellerListings(),loadSellerQuotes(),loadSellerOrders()]);}));
+  $('#refresh-seller').addEventListener('click',()=>run($('#refresh-seller'),async()=>{if(user?.role==='seller' && !(user.verificationRequired && !user.emailVerified)) await Promise.all([loadSellerListings(),loadSellerQuotes(),loadSellerOrders()]);}));
   async function init() {
     try { const result=await api('/api/auth/me');user=result.user;csrf=(await api('/api/auth/csrf')).csrfToken;$('#identity').textContent=`Signed in as ${user.displayName} · ${user.role}`; }
     catch { $('#identity').textContent='Browsing as a guest · Sign in via Account'; }
-    if(user?.role==='seller') {$('#seller-gate').hidden=true;$('#seller-content').hidden=false;}
-    const tasks=[browse(),loadBuyerQuotes(),loadBuyerOrders()];if(user?.role==='seller') tasks.push(loadSellerListings(),loadSellerQuotes(),loadSellerOrders());
+    const blocked=user?.verificationRequired && !user.emailVerified;
+    if(blocked) $('#identity').textContent='Email verification required · Visit Account';
+    if(user?.role==='seller' && !blocked) {$('#seller-gate').hidden=true;$('#seller-content').hidden=false;}
+    const tasks=[browse(),loadBuyerQuotes(),loadBuyerOrders()];if(user?.role==='seller' && !blocked) tasks.push(loadSellerListings(),loadSellerQuotes(),loadSellerOrders());
     const results=await Promise.allSettled(tasks);const failed=results.find(r=>r.status==='rejected');if(failed) message(failed.reason.message,true);
   }
   init();

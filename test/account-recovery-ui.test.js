@@ -14,3 +14,9 @@ test('reset link is removed from address bar and submits only after user confirm
   const call=calls.find(c=>c.path==='/api/auth/password-reset/confirm');assert.equal(JSON.parse(call.options.body).token,token);
   assert.equal(w.document.querySelector('#signed-out').hidden,false);dom.window.close();
 });
+test('unverified account can request verification without loading restricted seller tools',async()=>{
+  const dom=new JSDOM(readFileSync('account.html','utf8'),{url:'https://preview.example/account.html',runScripts:'outside-only'});const w=dom.window,calls=[];
+  w.fetch=async(path,options={})=>{calls.push({path,options});let data={};if(path==='/api/auth/me')data={user:{displayName:'Test',role:'buyer',emailVerified:false,verificationRequired:true}};else if(path==='/api/auth/csrf')data={csrfToken:'token'};else if(path==='/api/auth/email-verification/request')data={message:'If verification is needed, a link will be sent.'};return {ok:true,status:200,json:async()=>data};};
+  w.eval(readFileSync('account.js','utf8'));await wait();assert.equal(w.document.querySelector('#verification-guidance').hidden,false);assert.equal(w.document.querySelector('#application-area').hidden,true);assert.equal(calls.some(c=>c.path==='/api/seller-applications/me'),false);
+  w.document.querySelector('#send-verification').click();await wait();const send=calls.find(c=>c.path==='/api/auth/email-verification/request');assert.equal(send.options.headers['X-CSRF-Token'],'token');dom.window.close();
+});

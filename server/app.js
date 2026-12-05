@@ -3,14 +3,15 @@ const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
 const { AuthRateLimitStore } = require('./rate-limit-store');
 const { token, digest, hashPassword, verifyPassword, equalHash } = require('./security');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, createHmac } = require('node:crypto');
 const DUMMY_HASH = `scrypt:${randomBytes(16).toString('hex')}:${randomBytes(64).toString('hex')}`;
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 const safeUser = user => ({ id: user.id, email: user.email, displayName: user.display_name, role: user.role, emailVerified:!!user.email_verified_at });
 const text = (value, min, max) => typeof value === 'string' && value.trim().length >= min && value.trim().length <= max;
 const validPassword = p => typeof p === 'string' && p.length >= 12 && Buffer.byteLength(p, 'utf8') <= 128;
 const validEmail = e => typeof e === 'string' && e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
-function createApp({ store, origin, secureCookies = false, trustProxy = false, mailer = null, enableTestOrders = false }) {
+function createApp({ store, origin, secureCookies = false, trustProxy = false, mailer = null, enableTestOrders = false, requireVerifiedEmail = false, authLimitSecret = '' }) {
+  if ((mailer || requireVerifiedEmail) && (!mailer || typeof authLimitSecret !== 'string' || Buffer.byteLength(authLimitSecret, 'utf8') < 32)) throw new Error('Account email requires a configured mailer and an auth limit secret of at least 32 bytes');
   const app = express();
   // Vercel terminates TLS at its proxy; use the final forwarded hop for client IPs.
   if (trustProxy) app.set('trust proxy', 1);
@@ -37,7 +38,10 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
     const raw = sessionToken(req);
     const session = raw && await store.findSession(digest(raw));
     if (!session) return res.status(401).json({ error: 'Authentication required' });
-    req.session = session; req.sessionHash = digest(raw); next();
+    req.session = session; req.sessionHash = digest(raw);
+    // Auth/session and recovery endpoints remain usable to complete verification or sign out.
+    if (requireVerifiedEmail && !session.email_verified_at && !req.path.startsWith('/api/auth/')) return res.status(403).json({error:'Verify your email before using marketplace features',code:'EMAIL_VERIFICATION_REQUIRED'});
+    next();
   });
   const csrf = (req,res,next) => {
     const supplied = req.get('X-CSRF-Token');
@@ -50,7 +54,7 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
     const created = await store.createSession({ tokenHash:digest(raw), csrfHash:digest(csrfToken), userId:user.id, expiresAt:new Date(Date.now()+SESSION_MS), expectedPasswordHash });
     if (created === false) return null;
     res.cookie('kert_session', raw, cookieOptions);
-    return { user:safeUser(user), csrfToken };
+    return { user:{...safeUser(user),verificationRequired:requireVerifiedEmail}, csrfToken };
   }
   app.get('/api/health', (req,res) => res.json({ status:'ok' }));
   app.post('/api/auth/register', limiter, asyncRoute(async (req,res) => {
@@ -74,6 +78,14 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
     if (!session) return res.status(401).json({ error:'Invalid credentials' });
     res.json(session);
   }));
+  // Address buckets use an HMAC so database readers cannot cheaply reverse common emails.
+  // Consume the same bucket for existing and non-existing addresses. Generic success on
+  // throttling avoids turning the limiter into an account-existence oracle.
+  async function maySendEmail(email,purpose) {
+    const key=createHmac('sha256',authLimitSecret).update(`account-email:${purpose}:${email}`).digest('hex');
+    const result=await store.incrementAuthLimit(key,15*60*1000);
+    return result.hits <= 3;
+  }
   // Generic responses prevent direct account enumeration; provider failures do not reveal account existence.
   async function sendLink(user, purpose) {
     const raw=token(), lifetime=purpose==='verify_email' ? 24*60*60*1000 : 30*60*1000;
@@ -85,7 +97,9 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
     if (!mailer) return res.status(503).json({error:'Email delivery is not configured'});
     const email=req.body?.email;
     if (!validEmail(email)) return res.status(400).json({error:'Enter a valid email address'});
-    const user=await store.findUserByEmail(email.trim().toLowerCase());
+    const normalized=email.trim().toLowerCase();
+    const allowed=await maySendEmail(normalized,'reset_password');
+    const user=allowed && await store.findUserByEmail(normalized);
     if (user) await sendLink(user,'reset_password');
     res.status(202).json({message:'If the account exists, a reset link will be sent.'});
   }));
@@ -99,7 +113,8 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
   }));
   app.post('/api/auth/email-verification/request', limiter, auth, csrf, asyncRoute(async (req,res) => {
     if (!mailer) return res.status(503).json({error:'Email delivery is not configured'});
-    if (!req.session.email_verified_at) await sendLink(req.session,'verify_email');
+    const allowed=await maySendEmail(req.session.email,'verify_email');
+    if (allowed && !req.session.email_verified_at) await sendLink(req.session,'verify_email');
     res.status(202).json({message:'If verification is needed, a link will be sent.'});
   }));
   app.post('/api/auth/email-verification/confirm', limiter, asyncRoute(async (req,res) => {
@@ -107,7 +122,7 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
     if (!/^[A-Za-z0-9_-]{43}$/.test(raw || '') || !await store.consumeAccountToken(digest(raw),'verify_email')) return res.status(400).json({error:'Link is invalid or expired'});
     res.json({message:'Email verified.'});
   }));
-  app.get('/api/auth/me', auth, (req,res) => res.json({ user:safeUser(req.session) }));
+  app.get('/api/auth/me', auth, (req,res) => res.json({ user:{...safeUser(req.session),verificationRequired:requireVerifiedEmail} }));
   // Browsers enforce same-origin reads; cross-origin access is not granted. Rotate on reload.
   app.get('/api/auth/csrf', auth, asyncRoute(async (req,res) => {
     const csrfToken = token();

@@ -77,3 +77,8 @@ test('product test order requires explicit country and sends an idempotency key'
   form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait();
   const sent=calls.find(c=>c.path==='/api/test-orders');const body=JSON.parse(sent.options.body);assert.equal(body.kind,'product');assert.equal(body.country,'US');assert.equal(body.quantity,2);assert.match(body.requestKey,/^[0-9a-f-]{36}$/);assert.equal(sent.options.headers['X-CSRF-Token'],'csrf-test');dom.window.close();
 });
+test('unverified seller sees verification guidance instead of restricted tools',async()=>{
+  const dom=new JSDOM(html,{url:'https://preview.example/marketplace.html',runScripts:'outside-only'});const w=dom.window,calls=[];w.HTMLElement.prototype.scrollIntoView=()=>{};
+  w.fetch=async(path,options={})=>{calls.push({path,options});let data={};if(path==='/api/auth/me')data={user:{displayName:'Seller',role:'seller',emailVerified:false,verificationRequired:true}};else if(path==='/api/auth/csrf')data={csrfToken:'csrf-test'};else if(path.startsWith('/api/listings?'))data={listings:[]};return {ok:true,status:200,json:async()=>data};};
+  w.eval(script);await wait();assert.equal(w.document.querySelector('#seller-content').hidden,true);assert.match(w.document.querySelector('#identity').textContent,/verification required/i);assert.equal(calls.some(c=>c.path==='/api/seller/listings'),false);dom.window.close();
+});
