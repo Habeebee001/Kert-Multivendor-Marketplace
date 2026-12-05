@@ -1,6 +1,6 @@
 (() => {
   const $ = selector => document.querySelector(selector);
-  let user = null, csrf = null, offset = 0, shown = 0, browseSequence = 0;
+  let user = null, csrf = null, offset = 0, shown = 0, browseSequence = 0, searchQuery = ''; 
   const limit = 12;
   const message = (text, error = false) => { $('#message').textContent = text; $('#message').classList.toggle('error', error); };
   async function api(path, { method='GET', body } = {}) {
@@ -21,7 +21,7 @@
   function field(form, label, name, type, attrs={}) { const wrap=el('label',label); const input=document.createElement(type==='textarea'?'textarea':'input'); if(type!=='textarea') input.type=type; input.name=name; Object.assign(input,attrs); wrap.append(input); form.append(wrap); return input; }
   async function browse() {
     const sequence=++browseSequence, market=$('#market').value, kind=$('#kind').value;
-    const params=new URLSearchParams({market, limit:String(limit), offset:String(offset)}); if(kind) params.set('kind',kind);
+    const params=new URLSearchParams({market, limit:String(limit), offset:String(offset)}); if(kind) params.set('kind',kind); if(searchQuery) params.set('q',searchQuery);
     const {listings}=await api(`/api/listings?${params}`); if(sequence!==browseSequence) return;
     shown=listings.length; const grid=$('#listings'); grid.replaceChildren(); $('#detail').hidden=true;
     if(!shown) grid.append(el('p','No published listings found in this market.','empty-state'));
@@ -77,12 +77,55 @@
   async function loadSellerListings() {
     const {listings}=await api('/api/seller/listings'); const box=$('#seller-listings'); box.replaceChildren();
     if(!listings.length) box.append(el('p','No listings yet.'));
-    listings.forEach(item=>{const card=el('article',undefined,'workspace-card quote-card');card.append(el('h3',item.title),el('p',`${item.kind} · ${item.market} · ${item.status}`));if(item.status==='draft') card.append(button('Publish listing',async()=>{await api(`/api/seller/listings/${encodeURIComponent(item.id)}/publish`,{method:'POST'});await Promise.all([loadSellerListings(),browse()]);message('Listing published.');}));box.append(card);});
+    listings.forEach(item=>{
+      const card=el('article',undefined,'workspace-card quote-card');card.append(el('h3',item.title),el('p',`${item.kind} · ${item.market} · ${item.status}`));
+      if(item.status==='draft') card.append(button('Publish listing',async()=>{await api(`/api/seller/listings/${encodeURIComponent(item.id)}/publish`,{method:'POST'});await Promise.all([loadSellerListings(),browse()]);message('Listing published.');}));
+      else card.append(button('Unpublish listing',async()=>{if(!confirm('Unpublish this listing? Existing quotes will remain available.')) return;await api(`/api/seller/listings/${encodeURIComponent(item.id)}/unpublish`,{method:'POST'});await Promise.all([loadSellerListings(),browse()]);message('Listing unpublished.');}));
+      card.append(button('Manage listing',()=>manageListing(item.id,card)));box.append(card);
+    });
+  }
+  async function manageListing(id,card) {
+    const {listing}=await api(`/api/seller/listings/${encodeURIComponent(id)}`);
+    card.querySelector('.listing-edit')?.remove();
+    const area=el('div',undefined,'listing-edit'), form=document.createElement('form');
+    field(form,'Title','title','text',{required:true,minLength:3,maxLength:120,value:listing.title});
+    field(form,'Category','category','text',{required:true,minLength:2,maxLength:80,value:listing.category});
+    field(form,'Description','description','textarea',{required:true,minLength:10,maxLength:2000,rows:3,value:listing.description});
+    const save=el('button','Save listing details');save.type='submit';form.append(save);
+    form.addEventListener('submit',event=>{event.preventDefault();run(save,async()=>{const f=form.elements;await api(`/api/seller/listings/${encodeURIComponent(id)}/update`,{method:'POST',body:{title:f.title.value.trim(),category:f.category.value.trim(),description:f.description.value.trim()}});await Promise.all([loadSellerListings(),browse()]);message('Listing details updated.');});});
+    area.append(form,el('h3',listing.kind==='product'?'Variants':'Packages'));
+    (listing.variants || listing.packages).forEach(item=>area.append(optionEditor(listing,item)));
+    const add=el('details');add.append(el('summary',listing.kind==='product'?'Add a variant':'Add a package'),optionEditor(listing,null));area.append(add);card.append(area);
+  }
+  function optionEditor(listing,item) {
+    const form=el('form',undefined,'option-form'), product=listing.kind==='product';
+    if(item) form.append(el('p',item.name));
+    field(form,product?'Variant name':'Package name','name','text',{required:true,maxLength:80,value:item?.name || ''});
+    if(product) {
+      field(form,'Size','size','text',{required:true,maxLength:40,value:item?.size || ''});
+      field(form,'Color','color','text',{required:true,maxLength:40,value:item?.color || ''});
+      field(form,'Stock','stock','number',{required:true,min:0,max:1000000,step:1,value:item?.stock ?? 0});
+    } else {
+      field(form,'Package description','description','textarea',{required:true,minLength:10,maxLength:1000,rows:3,value:item?.description || ''});
+      field(form,'Delivery days','deliveryDays','number',{required:true,min:1,max:365,step:1,value:item?.delivery_days ?? 7});
+      field(form,'Revisions','revisions','number',{required:true,min:0,max:100,step:1,value:item?.revisions ?? 1});
+    }
+    field(form,'Price in minor units (cents or pence)','priceMinor','number',{required:true,min:0,max:100000000,step:1,value:item?.price_minor ?? ''});
+    const submit=el('button',item?'Update option':'Add option');submit.type='submit';form.append(submit);
+    form.addEventListener('submit',event=>{event.preventDefault();run(submit,async()=>{
+      const f=form.elements, body={kind:listing.kind,name:f.name.value.trim(),priceMinor:Number(f.priceMinor.value)};
+      if(product) Object.assign(body,{size:f.size.value.trim(),color:f.color.value.trim(),stock:Number(f.stock.value)});
+      else Object.assign(body,{description:f.description.value.trim(),deliveryDays:Number(f.deliveryDays.value),revisions:Number(f.revisions.value)});
+      const suffix=item?`/${encodeURIComponent(item.id)}`:'';
+      await api(`/api/seller/listings/${encodeURIComponent(listing.id)}/options${suffix}`,{method:'POST',body});
+      await Promise.all([loadSellerListings(),browse()]);message(item?'Option updated.':'Option added.');
+    });});return form;
   }
   async function loadSellerQuotes() { const {requests}=await api('/api/seller/quote-requests');const box=$('#seller-quotes');box.replaceChildren();if(!requests.length) box.append(el('p','No incoming quote requests.'));requests.forEach(r=>box.append(quoteCard(r,true))); }
   function toggleKind() { const service=$('#listing-kind').value==='service';$('#product-fields').hidden=service;$('#service-fields').hidden=!service;const f=$('#listing-form').elements;f.size.required=f.color.required=f.stock.required=!service;f.packageDescription.required=f.deliveryDays.required=f.revisions.required=service;$('#item-name-label').firstChild.textContent=service?'Package name':'Variant name'; }
   $('#listing-kind').addEventListener('change',toggleKind); toggleKind();
   $('#listing-form').addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget, f=form.elements, submit=form.querySelector('button');run(submit,async()=>{const data={kind:f.kind.value,title:f.title.value.trim(),category:f.category.value.trim(),description:f.description.value.trim()};if(data.kind==='product') data.variants=[{name:f.itemName.value.trim(),size:f.size.value.trim(),color:f.color.value.trim(),stock:Number(f.stock.value),priceMinor:Number(f.priceMinor.value)}];else data.packages=[{name:f.itemName.value.trim(),description:f.packageDescription.value.trim(),priceMinor:Number(f.priceMinor.value),deliveryDays:Number(f.deliveryDays.value),revisions:Number(f.revisions.value)}];await api('/api/seller/listings',{method:'POST',body:data});form.reset();toggleKind();await loadSellerListings();message('Draft saved. Publish it when ready.');});});
+  $('#browse-search').addEventListener('submit',event=>{event.preventDefault();searchQuery=$('#search-query').value.trim();offset=0;run(event.currentTarget.querySelector('button'),browse);});
   $('#market').addEventListener('change',()=>{offset=0;run($('#market'),browse);});$('#kind').addEventListener('change',()=>{offset=0;run($('#kind'),browse);});
   $('#previous').addEventListener('click',()=>{offset=Math.max(0,offset-limit);run($('#previous'),browse);});$('#next').addEventListener('click',()=>{offset+=limit;run($('#next'),browse);});
   $('#refresh-quotes').addEventListener('click',()=>run($('#refresh-quotes'),loadBuyerQuotes));

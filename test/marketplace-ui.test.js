@@ -16,6 +16,7 @@ function setup(role) {
     else if(path.startsWith('/api/listings?')) data={listings:[{id:'listing-id',kind:'service',title:'<img src=x onerror=alert(1)>',category:'Tailoring',store_name:'Store',currency:'USD',starting_price_minor:2500}]};
     else if(path.startsWith('/api/listings/listing-id?')) data={listing:{id:'listing-id',kind:'service',title:'Tailoring',description:'A service description',store_name:'Store',market:'US',currency:'USD',packages:[{name:'Basic',description:'A package description',price_minor:2500,delivery_days:7,revisions:1}]}};
     else if(path==='/api/quote-requests/mine') data={requests:[]};
+    else if(path==='/api/seller/listings/draft-id' && options.method==='GET') data={listing:{id:'draft-id',kind:'product',title:'My draft',category:'Clothing',description:'A description of my listing',status:'draft',market:'US',variants:[{id:'variant-id',name:'Classic',size:'M',color:'Blue',price_minor:2500,stock:2}]}};
     else if(path==='/api/seller/listings' && options.method==='GET') data={listings:[{id:'draft-id',title:'My draft',kind:'product',market:'US',status:'draft'}]};
     else if(path==='/api/seller/quote-requests' && options.method==='GET') data={requests:[{id:'request-id',title:'Tailoring',market:'US',status:'open',requirements:'Make a jacket'}]};
     else data={};
@@ -44,4 +45,18 @@ test('buyer can request a custom quote from a listing',async()=>{
   form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait();
   const request=calls.find(c=>c.path==='/api/quote-requests');assert.equal(JSON.parse(request.options.body).market,'US');assert.equal(request.options.headers['X-CSRF-Token'],'csrf-test');
   dom.window.close();
+});
+
+test('seller can edit listing and add a variant, and search uses the API',async()=>{
+  const {dom,w,calls}=setup('seller');await wait();const d=w.document;
+  [...d.querySelectorAll('#seller-listings button')].find(b=>b.textContent==='Manage listing').click();await wait();
+  const listingForm=d.querySelector('.listing-edit > form');assert.ok(listingForm);listingForm.elements.title.value='Updated title';
+  listingForm.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait();
+  const updated=calls.find(c=>c.path==='/api/seller/listings/draft-id/update');assert.equal(JSON.parse(updated.options.body).title,'Updated title');
+  [...d.querySelectorAll('#seller-listings button')].find(b=>b.textContent==='Manage listing').click();await wait();
+  const form=d.querySelector('.listing-edit details form');form.elements.name.value='Large';form.elements.size.value='L';form.elements.color.value='Red';form.elements.priceMinor.value='3400';
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait();
+  const added=calls.find(c=>c.path==='/api/seller/listings/draft-id/options');assert.equal(JSON.parse(added.options.body).size,'L');
+  d.querySelector('#search-query').value='linen & silk';d.querySelector('#browse-search').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait();
+  assert.ok(calls.some(c=>c.path.includes('q=linen+%26+silk')));dom.window.close();
 });

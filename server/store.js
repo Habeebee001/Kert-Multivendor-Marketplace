@@ -101,8 +101,40 @@ function createStore(pool) {
     async publishListing(userId, listingId) {
       return (await pool.query("UPDATE listings SET status='published',updated_at=now() WHERE id=$1 AND store_id IN (SELECT id FROM stores WHERE owner_id=$2) AND status='draft' RETURNING id,status", [listingId,userId])).rows[0];
     },
-    async browseListings(market, kind, limit, offset) {
-      return (await pool.query("SELECT l.id,l.kind,l.title,l.description,l.category,l.created_at,s.name AS store_name,s.market,CASE WHEN s.market='US' THEN 'USD' ELSE 'GBP' END AS currency,CASE WHEN l.kind='product' THEN (SELECT min(price_minor) FROM product_variants WHERE listing_id=l.id) ELSE (SELECT min(price_minor) FROM service_packages WHERE listing_id=l.id) END AS starting_price_minor FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.status='published' AND s.market=$1 AND ($2::text IS NULL OR l.kind=$2) ORDER BY l.created_at DESC,l.id DESC LIMIT $3 OFFSET $4", [market,kind,limit,offset])).rows;
+    async updateListing(userId, listingId, input) {
+      return (await pool.query("UPDATE listings SET title=$3,description=$4,category=$5,updated_at=now() WHERE id=$1 AND store_id IN (SELECT id FROM stores WHERE owner_id=$2) RETURNING id,title,description,category,status",[listingId,userId,input.title,input.description,input.category])).rows[0];
+    },
+    async unpublishListing(userId, listingId) {
+      return (await pool.query("UPDATE listings SET status='draft',updated_at=now() WHERE id=$1 AND store_id IN (SELECT id FROM stores WHERE owner_id=$2) AND status='published' RETURNING id,status",[listingId,userId])).rows[0];
+    },
+    async getOwnListing(userId, listingId) {
+      const listing=(await pool.query('SELECT l.id,l.kind,l.title,l.description,l.category,l.status,s.market FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$1 AND s.owner_id=$2',[listingId,userId])).rows[0];
+      if (!listing) return null;
+      if (listing.kind==='product') listing.variants=(await pool.query('SELECT id,name,size,color,price_minor,stock FROM product_variants WHERE listing_id=$1 ORDER BY name,id',[listingId])).rows;
+      else listing.packages=(await pool.query('SELECT id,name,description,price_minor,delivery_days,revisions FROM service_packages WHERE listing_id=$1 ORDER BY price_minor,id',[listingId])).rows;
+      return listing;
+    },
+    async addListingOption(userId, listingId, kind, item) {
+      const client=await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const listing=(await client.query('SELECT l.id FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$1 AND l.kind=$2 AND s.owner_id=$3 FOR UPDATE OF l',[listingId,kind,userId])).rows[0];
+        if (!listing) { await client.query('ROLLBACK'); return null; }
+        const table=kind==='product'?'product_variants':'service_packages';
+        const count=Number((await client.query(`SELECT count(*) AS count FROM ${table} WHERE listing_id=$1`,[listingId])).rows[0].count);
+        if (count >= (kind==='product'?50:10)) { await client.query('ROLLBACK'); return {limitReached:true}; }
+        const id=randomUUID();
+        if (kind==='product') await client.query('INSERT INTO product_variants (id,listing_id,name,size,color,price_minor,stock) VALUES ($1,$2,$3,$4,$5,$6,$7)',[id,listingId,item.name,item.size,item.color,item.priceMinor,item.stock]);
+        else await client.query('INSERT INTO service_packages (id,listing_id,name,description,price_minor,delivery_days,revisions) VALUES ($1,$2,$3,$4,$5,$6,$7)',[id,listingId,item.name,item.description,item.priceMinor,item.deliveryDays,item.revisions]);
+        await client.query('COMMIT'); return {id};
+      } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    },
+    async updateListingOption(userId, listingId, optionId, kind, item) {
+      if (kind==='product') return (await pool.query("UPDATE product_variants SET name=$4,size=$5,color=$6,price_minor=$7,stock=$8 WHERE id=$1 AND listing_id=$2 AND EXISTS (SELECT 1 FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$2 AND l.kind='product' AND s.owner_id=$3) RETURNING id",[optionId,listingId,userId,item.name,item.size,item.color,item.priceMinor,item.stock])).rows[0];
+      return (await pool.query("UPDATE service_packages SET name=$4,description=$5,price_minor=$6,delivery_days=$7,revisions=$8 WHERE id=$1 AND listing_id=$2 AND EXISTS (SELECT 1 FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$2 AND l.kind='service' AND s.owner_id=$3) RETURNING id",[optionId,listingId,userId,item.name,item.description,item.priceMinor,item.deliveryDays,item.revisions])).rows[0];
+    },
+    async browseListings(market, kind, limit, offset, query) {
+      return (await pool.query("SELECT l.id,l.kind,l.title,l.description,l.category,l.created_at,s.name AS store_name,s.market,CASE WHEN s.market='US' THEN 'USD' ELSE 'GBP' END AS currency,CASE WHEN l.kind='product' THEN (SELECT min(price_minor) FROM product_variants WHERE listing_id=l.id) ELSE (SELECT min(price_minor) FROM service_packages WHERE listing_id=l.id) END AS starting_price_minor FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.status='published' AND s.market=$1 AND ($2::text IS NULL OR l.kind=$2) AND ($5::text IS NULL OR position(lower($5) IN lower(l.title || ' ' || l.description || ' ' || l.category || ' ' || s.name))>0) ORDER BY l.created_at DESC,l.id DESC LIMIT $3 OFFSET $4", [market,kind,limit,offset,query || null])).rows;
     },
     async getPublicListing(id, market) {
       const listing = (await pool.query("SELECT l.id,l.kind,l.title,l.description,l.category,l.created_at,s.name AS store_name,s.market,CASE WHEN s.market='US' THEN 'USD' ELSE 'GBP' END AS currency FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$1 AND l.status='published' AND s.market=$2", [id,market])).rows[0];

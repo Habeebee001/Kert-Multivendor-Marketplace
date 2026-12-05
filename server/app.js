@@ -176,13 +176,49 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
     if (!listing) return res.status(404).json({ error:'Draft listing not found' });
     res.json({ listing });
   }));
+  app.get('/api/seller/listings/:id', auth, seller, asyncRoute(async (req,res) => {
+    if (!uuid(req.params.id)) return res.status(400).json({error:'Invalid listing ID'});
+    const listing=await store.getOwnListing(req.session.id,req.params.id);
+    if (!listing) return res.status(404).json({error:'Listing not found'});
+    res.json({listing});
+  }));
+  app.post('/api/seller/listings/:id/update', auth, csrf, seller, asyncRoute(async (req,res) => {
+    const {title,description,category}=req.body || {};
+    if (!uuid(req.params.id) || !text(title,3,120) || !text(description,10,2000) || !text(category,2,80)) return res.status(400).json({error:'Invalid listing details'});
+    const listing=await store.updateListing(req.session.id,req.params.id,{title:title.trim(),description:description.trim(),category:category.trim()});
+    if (!listing) return res.status(404).json({error:'Listing not found'});
+    res.json({listing});
+  }));
+  app.post('/api/seller/listings/:id/unpublish', auth, csrf, seller, asyncRoute(async (req,res) => {
+    if (!uuid(req.params.id)) return res.status(400).json({error:'Invalid listing ID'});
+    const listing=await store.unpublishListing(req.session.id,req.params.id);
+    if (!listing) return res.status(404).json({error:'Published listing not found'});
+    res.json({listing});
+  }));
+  app.post(['/api/seller/listings/:id/options','/api/seller/listings/:id/options/:optionId'], auth, csrf, seller, asyncRoute(async (req,res) => {
+    const {kind,name,size,color,priceMinor,stock,description,deliveryDays,revisions}=req.body || {};
+    if (!uuid(req.params.id) || (req.params.optionId !== undefined && !uuid(req.params.optionId)) || !['product','service'].includes(kind) || !text(name,1,80) || !whole(priceMinor,0,100000000)) return res.status(400).json({error:'Invalid option details'});
+    let item;
+    if (kind==='product') {
+      if (!text(size,1,40) || !text(color,1,40) || !whole(stock,0,1000000)) return res.status(400).json({error:'Invalid product variant'});
+      item={name:name.trim(),size:size.trim(),color:color.trim(),priceMinor,stock};
+    } else {
+      if (!text(description,10,1000) || !whole(deliveryDays,1,365) || !whole(revisions,0,100)) return res.status(400).json({error:'Invalid service package'});
+      item={name:name.trim(),description:description.trim(),priceMinor,deliveryDays,revisions};
+    }
+    const option=req.params.optionId ? await store.updateListingOption(req.session.id,req.params.id,req.params.optionId,kind,item) : await store.addListingOption(req.session.id,req.params.id,kind,item);
+    if (!option) return res.status(404).json({error:'Listing option not found'});
+    if (option.limitReached) return res.status(409).json({error:'Maximum options reached'});
+    res.status(req.params.optionId ? 200 : 201).json({option});
+  }));
   app.get('/api/listings', asyncRoute(async (req,res) => {
-    const { market, kind } = req.query;
+    const { market, kind, q } = req.query;
     if (!['US','UK'].includes(market) || (kind !== undefined && !['product','service'].includes(kind))) return res.status(400).json({ error:'Choose a valid market and listing type' });
+    if (q !== undefined && (typeof q !== 'string' || q.length > 100)) return res.status(400).json({error:'Invalid search query'});
     const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
     const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
     if (!whole(limit,1,100) || !whole(offset,0,10000)) return res.status(400).json({ error:'Invalid pagination' });
-    res.json({ listings:await store.browseListings(market,kind || null,limit,offset),limit,offset });
+    res.json({ listings:await store.browseListings(market,kind || null,limit,offset,q?.trim() || null),limit,offset });
   }));
   app.get('/api/listings/:id', asyncRoute(async (req,res) => {
     if (!uuid(req.params.id) || !['US','UK'].includes(req.query.market)) return res.status(400).json({ error:'Invalid listing ID or market' });
