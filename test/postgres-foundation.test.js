@@ -10,10 +10,16 @@ const { PGlite } = require('@electric-sql/pglite');
 const { Pool } = require('pg');
 const { createStore } = require('../server/store');
 const { createApp } = require('../server/app');
-const schemaPaths = ['001_foundation.sql','002_catalog.sql','003_quotes.sql'].map(file => path.join(__dirname, '../db', file));
+const schemaPaths = ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql'].map(file => path.join(__dirname, '../db', file));
 
 async function exerciseDatabase(pool, { concurrent = false } = {}) {
   const store = createStore(pool);
+  const key='a'.repeat(64);
+  assert.equal((await store.incrementAuthLimit(key,900000)).hits,1);
+  assert.equal((await store.incrementAuthLimit(key,900000)).hits,2);
+  await pool.query("UPDATE auth_rate_limits SET expires_at=now()-interval '1 second' WHERE key_hash=$1",[key]);
+  assert.equal((await store.incrementAuthLimit(key,900000)).hits,1);
+
   const app = createApp({ store, origin:'http://localhost:3001' });
   const buyer=request.agent(app), staff=request.agent(app);
   const password='local test password!';

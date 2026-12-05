@@ -1,6 +1,7 @@
 const express = require('express');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
+const { AuthRateLimitStore } = require('./rate-limit-store');
 const { token, digest, hashPassword, verifyPassword, equalHash } = require('./security');
 const { randomBytes } = require('node:crypto');
 const DUMMY_HASH = `scrypt:${randomBytes(16).toString('hex')}:${randomBytes(64).toString('hex')}`;
@@ -24,7 +25,7 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false })
     if (req.method === 'OPTIONS') { res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS'); res.set('Access-Control-Allow-Headers', 'Content-Type,X-CSRF-Token'); return res.sendStatus(204); }
     next();
   });
-  const limiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false });
+  const limiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false, store: new AuthRateLimitStore(store), passOnStoreError: false });
   const cookieOptions = { httpOnly: true, secure: secureCookies, sameSite: 'strict', path: '/', maxAge: SESSION_MS };
   const asyncRoute = fn => (req,res,next) => Promise.resolve(fn(req,res,next)).catch(next);
   const sessionToken = req => {

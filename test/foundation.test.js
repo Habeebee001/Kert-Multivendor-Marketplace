@@ -5,9 +5,10 @@ const { randomUUID } = require('node:crypto');
 const { createApp } = require('../server/app');
 const { hashPassword, verifyPassword } = require('../server/security');
 function memoryStore() {
-  const users=[], sessions=new Map(), applications=[];
+  const users=[], sessions=new Map(), applications=[], limits=new Map();
   return {
     users,
+    async incrementAuthLimit(key, windowMs) { const existing=limits.get(key); const current=existing && existing.expires_at>Date.now() ? existing : {hits:0,expires_at:new Date(Date.now()+windowMs)}; current.hits++; limits.set(key,current); return current; },
     async createUser({email,passwordHash,displayName}) { if (users.some(u=>u.email===email)) throw Object.assign(new Error('duplicate'),{code:'23505'}); const u={id:randomUUID(),email,password_hash:passwordHash,display_name:displayName,role:'buyer'};users.push(u);return u; },
     async findUserByEmail(email) { return users.find(u=>u.email===email); },
     async createSession({tokenHash,csrfHash,userId,expiresAt}) { sessions.set(tokenHash,{csrfHash,userId,expiresAt}); },
@@ -52,4 +53,12 @@ test('rejects bad credentials and invalid input',async()=>{
   await request(app).post('/api/auth/register').send({...details,password:'short'}).expect(400);
   await request(app).post('/api/auth/login').send(details).expect(401);
   await request(app).post('/api/auth/register').set('Content-Type','application/json').send('{').expect(400);
+});
+
+test('authentication rate limit is shared across app instances and fails closed', async () => {
+  const store=memoryStore(), one=createApp({store,origin:'http://localhost:3000'}), two=createApp({store,origin:'http://localhost:3000'});
+  for(let i=0;i<20;i++) await request(i % 2 ? one : two).post('/api/auth/login').send({}).expect(400);
+  await request(two).post('/api/auth/register').send(details).expect(429);
+  store.incrementAuthLimit=async () => { throw new Error('database unavailable'); };
+  await request(one).post('/api/auth/login').send(details).expect(500);
 });

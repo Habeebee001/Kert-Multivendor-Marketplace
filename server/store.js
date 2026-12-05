@@ -1,6 +1,17 @@
 const { randomUUID } = require('node:crypto');
 function createStore(pool) {
   return {
+    async incrementAuthLimit(keyHash, windowMs) {
+      // Bounded opportunistic cleanup; avoid retaining expired hashed network identifiers indefinitely.
+      if (Math.random() < 0.01) await pool.query("DELETE FROM auth_rate_limits WHERE key_hash IN (SELECT key_hash FROM auth_rate_limits WHERE expires_at < now() ORDER BY expires_at LIMIT 250)");
+      const result = await pool.query(`INSERT INTO auth_rate_limits (key_hash,hits,expires_at)
+        VALUES ($1,1,clock_timestamp()+($2 * interval '1 millisecond'))
+        ON CONFLICT (key_hash) DO UPDATE SET
+          hits=CASE WHEN auth_rate_limits.expires_at <= clock_timestamp() THEN 1 ELSE auth_rate_limits.hits+1 END,
+          expires_at=CASE WHEN auth_rate_limits.expires_at <= clock_timestamp() THEN clock_timestamp()+($2 * interval '1 millisecond') ELSE auth_rate_limits.expires_at END
+        RETURNING hits,expires_at`, [keyHash,windowMs]);
+      return result.rows[0];
+    },
     async createUser({ email, passwordHash, displayName }) {
       const result = await pool.query('INSERT INTO users (id,email,password_hash,display_name) VALUES ($1,$2,$3,$4) RETURNING id,email,display_name,role', [randomUUID(), email, passwordHash, displayName]);
       return result.rows[0];
