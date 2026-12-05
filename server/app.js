@@ -6,11 +6,11 @@ const { token, digest, hashPassword, verifyPassword, equalHash } = require('./se
 const { randomBytes } = require('node:crypto');
 const DUMMY_HASH = `scrypt:${randomBytes(16).toString('hex')}:${randomBytes(64).toString('hex')}`;
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
-const safeUser = user => ({ id: user.id, email: user.email, displayName: user.display_name, role: user.role });
+const safeUser = user => ({ id: user.id, email: user.email, displayName: user.display_name, role: user.role, emailVerified:!!user.email_verified_at });
 const text = (value, min, max) => typeof value === 'string' && value.trim().length >= min && value.trim().length <= max;
 const validPassword = p => typeof p === 'string' && p.length >= 12 && Buffer.byteLength(p, 'utf8') <= 128;
 const validEmail = e => typeof e === 'string' && e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
-function createApp({ store, origin, secureCookies = false, trustProxy = false }) {
+function createApp({ store, origin, secureCookies = false, trustProxy = false, mailer = null }) {
   const app = express();
   // Vercel terminates TLS at its proxy; use the final forwarded hop for client IPs.
   if (trustProxy) app.set('trust proxy', 1);
@@ -45,9 +45,10 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false })
     next();
   };
   const staff = (req,res,next) => ['administrator','superadmin'].includes(req.session.role) ? next() : res.status(403).json({ error: 'Insufficient permissions' });
-  async function startSession(res, user) {
+  async function startSession(res, user, expectedPasswordHash) {
     const raw = token(), csrfToken = token();
-    await store.createSession({ tokenHash:digest(raw), csrfHash:digest(csrfToken), userId:user.id, expiresAt:new Date(Date.now()+SESSION_MS) });
+    const created = await store.createSession({ tokenHash:digest(raw), csrfHash:digest(csrfToken), userId:user.id, expiresAt:new Date(Date.now()+SESSION_MS), expectedPasswordHash });
+    if (created === false) return null;
     res.cookie('kert_session', raw, cookieOptions);
     return { user:safeUser(user), csrfToken };
   }
@@ -69,7 +70,42 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false })
     const user = await store.findUserByEmail(email.trim().toLowerCase());
     const ok = await verifyPassword(password, user?.password_hash || DUMMY_HASH);
     if (!ok || !user) return res.status(401).json({ error:'Invalid credentials' });
-    res.json(await startSession(res, user));
+    const session=await startSession(res, user, user.password_hash);
+    if (!session) return res.status(401).json({ error:'Invalid credentials' });
+    res.json(session);
+  }));
+  // Generic responses prevent direct account enumeration; provider failures do not reveal account existence.
+  async function sendLink(user, purpose) {
+    const raw=token(), lifetime=purpose==='verify_email' ? 24*60*60*1000 : 30*60*1000;
+    await store.issueAccountToken(user.id,purpose,digest(raw),new Date(Date.now()+lifetime));
+    try { await mailer.sendAccountLink({email:user.email,purpose,token:raw}); }
+    catch { console.error('Account email delivery failed'); }
+  }
+  app.post('/api/auth/password-reset/request', limiter, asyncRoute(async (req,res) => {
+    if (!mailer) return res.status(503).json({error:'Email delivery is not configured'});
+    const email=req.body?.email;
+    if (!validEmail(email)) return res.status(400).json({error:'Enter a valid email address'});
+    const user=await store.findUserByEmail(email.trim().toLowerCase());
+    if (user) await sendLink(user,'reset_password');
+    res.status(202).json({message:'If the account exists, a reset link will be sent.'});
+  }));
+  app.post('/api/auth/password-reset/confirm', limiter, asyncRoute(async (req,res) => {
+    const {token:raw,password}=req.body || {};
+    if (!/^[A-Za-z0-9_-]{43}$/.test(raw || '') || !validPassword(password)) return res.status(400).json({error:'Invalid link or password'});
+    const success=await store.consumeAccountToken(digest(raw),'reset_password',await hashPassword(password));
+    if (!success) return res.status(400).json({error:'Link is invalid or expired'});
+    res.clearCookie('kert_session', { ...cookieOptions, maxAge:undefined });
+    res.json({message:'Password updated. Sign in again.'});
+  }));
+  app.post('/api/auth/email-verification/request', limiter, auth, csrf, asyncRoute(async (req,res) => {
+    if (!mailer) return res.status(503).json({error:'Email delivery is not configured'});
+    if (!req.session.email_verified_at) await sendLink(req.session,'verify_email');
+    res.status(202).json({message:'If verification is needed, a link will be sent.'});
+  }));
+  app.post('/api/auth/email-verification/confirm', limiter, asyncRoute(async (req,res) => {
+    const raw=req.body?.token;
+    if (!/^[A-Za-z0-9_-]{43}$/.test(raw || '') || !await store.consumeAccountToken(digest(raw),'verify_email')) return res.status(400).json({error:'Link is invalid or expired'});
+    res.json({message:'Email verified.'});
   }));
   app.get('/api/auth/me', auth, (req,res) => res.json({ user:safeUser(req.session) }));
   // Browsers enforce same-origin reads; cross-origin access is not granted. Rotate on reload.

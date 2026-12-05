@@ -15,7 +15,7 @@ async function main() {
     await client.query('BEGIN');
     await client.query(`CREATE SCHEMA IF NOT EXISTS ${schema}`);
     await client.query(`SET LOCAL search_path TO ${schema}`);
-    for (const file of ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql']) {
+    for (const file of ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql']) {
       await client.query(await readFile(path.join(__dirname,'..','db',file),'utf8'));
     }
     await client.query('COMMIT');

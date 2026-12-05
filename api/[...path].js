@@ -2,6 +2,7 @@
 // enabled and configured; the current backend has not passed production hardening.
 const { Pool } = require('pg');
 const { createApp } = require('../server/app');
+const { createMailer } = require('../server/mailer');
 const { createStore } = require('../server/store');
 let app;
 let pool;
@@ -18,7 +19,7 @@ module.exports = async (req, res) => {
     if (origin.protocol !== 'https:' || origin.origin !== process.env.APP_ORIGIN) return res.status(503).json({ error: 'The account service has not been configured.' });
     // Keep each warm instance small; total connections still scale with concurrent instances.
     pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2, idleTimeoutMillis: 10000, connectionTimeoutMillis: 5000, options: '-c search_path=kert_preview_4df54135' });
-    app = createApp({ store: createStore(pool), origin: origin.origin, secureCookies: true, trustProxy: true });
+    app = createApp({ store: createStore(pool), origin: origin.origin, mailer:createMailer({apiKey:process.env.RESEND_API_KEY,from:process.env.MAIL_FROM,origin:origin.origin}), secureCookies: true, trustProxy: true });
   }
   return app(req, res);
 };

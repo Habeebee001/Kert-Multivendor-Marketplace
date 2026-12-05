@@ -17,9 +17,41 @@ function createStore(pool) {
       return result.rows[0];
     },
     async findUserByEmail(email) { return (await pool.query('SELECT * FROM users WHERE email=$1', [email])).rows[0]; },
-    async createSession({ tokenHash, csrfHash, userId, expiresAt }) { await pool.query('INSERT INTO sessions (token_hash,csrf_hash,user_id,expires_at) VALUES ($1,$2,$3,$4)', [tokenHash, csrfHash, userId, expiresAt]); },
+    async createSession({ tokenHash, csrfHash, userId, expiresAt, expectedPasswordHash }) {
+      const client=await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const user=(await client.query('SELECT password_hash FROM users WHERE id=$1 FOR UPDATE',[userId])).rows[0];
+        if (!user || (expectedPasswordHash && user.password_hash !== expectedPasswordHash)) { await client.query('ROLLBACK'); return false; }
+        await client.query('INSERT INTO sessions (token_hash,csrf_hash,user_id,expires_at) VALUES ($1,$2,$3,$4)', [tokenHash,csrfHash,userId,expiresAt]);
+        await client.query('COMMIT'); return true;
+      } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    },
+    async issueAccountToken(userId, purpose, tokenHash, expiresAt) {
+      // Keep requests independent: a malicious resend must not invalidate an earlier link.
+      if (Math.random() < 0.01) await pool.query('DELETE FROM account_tokens WHERE token_hash IN (SELECT token_hash FROM account_tokens WHERE expires_at < now() ORDER BY expires_at LIMIT 250)');
+      await pool.query('INSERT INTO account_tokens (token_hash,user_id,purpose,expires_at) VALUES ($1,$2,$3,$4)',[tokenHash,userId,purpose,expiresAt]);
+    },
+    async consumeAccountToken(tokenHash, purpose, passwordHash) {
+      const client=await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const candidate=(await client.query('SELECT user_id FROM account_tokens WHERE token_hash=$1 AND purpose=$2 AND expires_at>clock_timestamp()', [tokenHash,purpose])).rows[0];
+        if (!candidate) { await client.query('ROLLBACK'); return false; }
+        const user=(await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[candidate.user_id])).rows[0];
+        if (!user) { await client.query('ROLLBACK'); return false; }
+        const valid=(await client.query('DELETE FROM account_tokens WHERE token_hash=$1 AND purpose=$2 AND expires_at>clock_timestamp() RETURNING user_id',[tokenHash,purpose])).rows[0];
+        if (!valid) { await client.query('ROLLBACK'); return false; }
+        if (purpose==='reset_password') {
+          await client.query('UPDATE users SET password_hash=$1 WHERE id=$2',[passwordHash,user.id]);
+          await client.query('DELETE FROM sessions WHERE user_id=$1',[user.id]);
+        } else await client.query('UPDATE users SET email_verified_at=COALESCE(email_verified_at,now()) WHERE id=$1',[user.id]);
+        await client.query('DELETE FROM account_tokens WHERE user_id=$1 AND purpose=$2',[user.id,purpose]);
+        await client.query('COMMIT'); return true;
+      } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    },
     async findSession(tokenHash) {
-      return (await pool.query('SELECT s.csrf_hash,u.id,u.email,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()', [tokenHash])).rows[0];
+      return (await pool.query('SELECT s.csrf_hash,u.id,u.email,u.display_name,u.role,u.email_verified_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()', [tokenHash])).rows[0];
     },
     async updateCsrf(tokenHash, csrfHash) { await pool.query('UPDATE sessions SET csrf_hash=$1 WHERE token_hash=$2 AND expires_at>now()', [csrfHash, tokenHash]); },
     async deleteSession(tokenHash) { await pool.query('DELETE FROM sessions WHERE token_hash=$1', [tokenHash]); },

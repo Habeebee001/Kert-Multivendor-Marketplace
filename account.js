@@ -1,6 +1,10 @@
 (() => {
   const $ = selector => document.querySelector(selector);
-  let mode = 'login', csrfToken = null;
+  let mode = 'login', csrfToken = null, currentUser = null;
+  const linkParams = new URLSearchParams(location.hash.slice(1));
+  let linkAction = linkParams.get('action'), linkToken = linkParams.get('token');
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  if (!['verify_email','reset_password'].includes(linkAction) || !/^[A-Za-z0-9_-]{43}$/.test(linkToken || '')) { linkAction=null; linkToken=null; }
   const status = (message, isError = false) => { $('#status').textContent = message; $('#status').classList.toggle('error', isError); };
   async function api(path, options = {}) {
     const { method = 'GET', body, csrf = false } = options;
@@ -29,7 +33,10 @@
   async function showUser(user) {
     $('#signed-out').hidden = true; $('#signed-in').hidden = false;
     $('#welcome').textContent = `Hello, ${user.displayName}.`;
+    currentUser=user;
     $('#role-label').textContent = `Account role: ${user.role}`;
+    $('#verification-label').textContent=user.emailVerified ? 'Email verified' : 'Email not verified';
+    $('#send-verification').hidden=!!user.emailVerified;
     $('#application-area').hidden = user.role !== 'buyer'; $('#seller-area').hidden = user.role !== 'seller';
     $('#staff-area').hidden = !['administrator','superadmin'].includes(user.role);
     if (user.role === 'buyer') await loadOwnApplication();
@@ -84,9 +91,36 @@
     catch(error) { status(error.message,true); } finally { button.disabled=false; }
   });
   $('#refresh-applications').addEventListener('click', async () => { try { await loadApplications(); status('Applications refreshed.'); } catch(error) { status(error.message,true); } });
+  $('#send-verification').addEventListener('click', async event => {
+    const button=event.currentTarget; button.disabled=true;
+    try { const result=await api('/api/auth/email-verification/request',{method:'POST',csrf:true}); status(result.message); }
+    catch(error) { status(error.message,true); } finally { button.disabled=false; }
+  });
+  $('#reset-request-form').addEventListener('submit', async event => {
+    event.preventDefault(); const form=event.currentTarget, button=form.querySelector('button');button.disabled=true;
+    try { const result=await api('/api/auth/password-reset/request',{method:'POST',body:{email:form.elements.email.value}}); status(result.message);form.reset(); }
+    catch(error) { status(error.message,true); } finally { button.disabled=false; }
+  });
+  $('#cancel-link').addEventListener('click',()=>{linkToken=null;linkAction=null;$('#link-action').hidden=true; if(currentUser) showUser(currentUser).catch(error=>status(error.message,true));else showSignedOut();});
+  $('#link-form').addEventListener('submit',async event=>{
+    event.preventDefault();const form=event.currentTarget, button=$('#link-submit');button.disabled=true;
+    try {
+      const isReset=linkAction==='reset_password';
+      const result=await api(isReset?'/api/auth/password-reset/confirm':'/api/auth/email-verification/confirm',{method:'POST',body:isReset?{token:linkToken,password:form.elements.password.value}:{token:linkToken}});
+      linkToken=null;linkAction=null;form.reset();$('#link-action').hidden=true;
+      if(isReset) { currentUser=null;showSignedOut(); } else if(currentUser) { currentUser=(await api('/api/auth/me')).user;await showUser(currentUser); } else showSignedOut();
+      status(result.message);
+    } catch(error) { status(error.message,true); } finally { button.disabled=false; }
+  });
   async function init() {
-    try { const { user } = await api('/api/auth/me'); csrfToken=(await api('/api/auth/csrf')).csrfToken; await showUser(user); }
-    catch(error) { showSignedOut(); if (error.message !== 'Authentication required') status(error.message,true); }
+    try { const { user } = await api('/api/auth/me'); csrfToken=(await api('/api/auth/csrf')).csrfToken; currentUser=user; if(!linkAction) await showUser(user); }
+    catch(error) { if(!linkAction) showSignedOut(); if (error.message !== 'Authentication required') status(error.message,true); }
+    if(linkAction) {
+      $('#signed-out').hidden=true;$('#signed-in').hidden=true;$('#link-action').hidden=false;
+      const reset=linkAction==='reset_password';$('#link-title').textContent=reset?'Set a new password':'Verify your email';
+      $('#link-copy').textContent=reset?'Choose a password of at least 12 characters. All existing sessions will be signed out.':'Confirm that you want to verify this email address.';
+      $('#new-password-label').hidden=!reset;$('#link-form').elements.password.required=reset;$('#link-submit').textContent=reset?'Update password':'Verify email';
+    }
   }
   init();
 })();
