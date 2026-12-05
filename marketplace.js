@@ -47,7 +47,14 @@
         const submit=el('button','Request a custom quote'); submit.type='submit'; form.append(submit);
         form.addEventListener('submit',event=>{event.preventDefault();run(submit,async()=>{await api('/api/quote-requests',{method:'POST',body:{listingId:id,market,requirements:form.elements.requirements.value.trim()}});form.reset();message('Quote request submitted.');await loadBuyerQuotes();});}); box.append(form);
       }
-    } else box.append(el('p','Checkout and ordering are not available in this preview.'));
+    } else if(user) {
+      const form=document.createElement('form'), select=document.createElement('select');select.name='variant';select.required=true;
+      const label=el('label','Choose a variant');const empty=el('option','Select a variant');empty.value='';select.append(empty);
+      listing.variants.forEach(v=>{const option=el('option',`${v.name} · ${v.size} · ${v.color} · ${money(v.price_minor,listing.currency)} · ${v.stock} available`);option.value=v.id;option.disabled=v.stock<1;select.append(option);});label.append(select);form.append(label);
+      field(form,'Quantity','quantity','number',{required:true,min:1,max:100,step:1,value:1});countryField(form);
+      const submit=el('button','Create test order');submit.type='submit';form.append(submit);let key=crypto.randomUUID();
+      form.addEventListener('submit',event=>{event.preventDefault();run(submit,async()=>{if(!confirm('Create a test order? No payment or delivery will occur.')) return;const f=form.elements;await api('/api/test-orders',{method:'POST',body:{kind:'product',listingId:id,variantId:f.variant.value,quantity:Number(f.quantity.value),country:f.country.value,requestKey:key}});key=crypto.randomUUID();await Promise.all([loadBuyerOrders(),browse()]);message('Test order created; no payment or delivery will occur.');});});box.append(form);
+    } else box.append(el('p','Sign in to create a test order. No payment or delivery will occur.'));
     box.scrollIntoView({behavior:'smooth',block:'nearest'});
   }
   function quoteCard(r, seller) {
@@ -66,8 +73,23 @@
       const submit=el('button','Send offer'); submit.type='submit'; form.append(submit);
       form.addEventListener('submit',event=>{event.preventDefault();run(submit,async()=>{const f=form.elements;await api(`/api/seller/quote-requests/${encodeURIComponent(r.id)}/quote`,{method:'POST',body:{scope:f.scope.value.trim(),priceMinor:Number(f.priceMinor.value),deliveryDays:Number(f.deliveryDays.value),revisions:Number(f.revisions.value),expiresAt:new Date(Date.now()+Number(f.expiryDays.value)*86400000).toISOString()}});await loadSellerQuotes();message('Offer sent.');});}); card.append(form);
     }
+    if(!seller && r.quote_status==='accepted') {
+      const form=document.createElement('form');countryField(form);const submit=el('button','Create test order from accepted quote');submit.type='submit';form.append(submit);let key=crypto.randomUUID();
+      form.addEventListener('submit',event=>{event.preventDefault();run(submit,async()=>{if(!confirm('Create a test order? No payment or delivery will occur.')) return;await api('/api/test-orders',{method:'POST',body:{kind:'quote',quoteId:r.quote_id,country:form.elements.country.value,requestKey:key}});key=crypto.randomUUID();await loadBuyerOrders();message('Test order created; no payment or delivery will occur.');});});card.append(form);
+    }
     return card;
   }
+  function countryField(form) {
+    const label=el('label','Declare your country for this test order'), select=document.createElement('select');select.name='country';select.required=true;
+    for(const [value,name] of [['','Select a country'],['US','United States'],['UK','United Kingdom']]) {const option=el('option',name);option.value=value;select.append(option);} label.append(select);form.append(label);
+  }
+  function orderCard(order,seller) {
+    const card=el('article',undefined,'workspace-card quote-card');card.append(el('h3',order.title),el('p',`${order.kind==='product'?'Product':'Custom quote'} · ${order.market} · ${order.status} · TEST ONLY`),el('p',`${order.seller_name} · ${money(Number(order.total_minor),order.currency)} · Quantity ${order.quantity}`));
+    const terms=order.terms || {};card.append(el('p',order.kind==='product'?`${terms.variantName} · ${terms.size} · ${terms.color}`:`${terms.scope} · ${terms.deliveryDays} days · ${terms.revisions} revisions`));
+    if(order.status==='pending') card.append(button(seller?'Decline test order':'Cancel test order',async()=>{if(!confirm(`${seller?'Decline':'Cancel'} this test order?`)) return;const path=seller?`/api/seller/test-orders/${encodeURIComponent(order.id)}/decline`:`/api/test-orders/${encodeURIComponent(order.id)}/cancel`;await api(path,{method:'POST'});await Promise.all([loadBuyerOrders(),...(user?.role==='seller'?[loadSellerOrders()]:[]),browse()]);message('Test order closed.');}));return card;
+  }
+  async function loadBuyerOrders() {const box=$('#buyer-orders');box.replaceChildren();if(!user){box.append(el('p','Sign in to view test orders.'));return;}const {orders}=await api('/api/test-orders/mine');if(!orders.length)box.append(el('p','No test orders yet.'));orders.forEach(o=>box.append(orderCard(o,false)));}
+  async function loadSellerOrders() {const {orders}=await api('/api/seller/test-orders');const box=$('#seller-orders');box.replaceChildren();if(!orders.length)box.append(el('p','No incoming test orders.'));orders.forEach(o=>box.append(orderCard(o,true)));}
   async function loadBuyerQuotes() {
     const box=$('#buyer-quotes'); box.replaceChildren();
     if(!user) { box.append(el('p','Sign in to see your quote requests.')); return; }
@@ -129,12 +151,13 @@
   $('#market').addEventListener('change',()=>{offset=0;run($('#market'),browse);});$('#kind').addEventListener('change',()=>{offset=0;run($('#kind'),browse);});
   $('#previous').addEventListener('click',()=>{offset=Math.max(0,offset-limit);run($('#previous'),browse);});$('#next').addEventListener('click',()=>{offset+=limit;run($('#next'),browse);});
   $('#refresh-quotes').addEventListener('click',()=>run($('#refresh-quotes'),loadBuyerQuotes));
-  $('#refresh-seller').addEventListener('click',()=>run($('#refresh-seller'),async()=>{if(user?.role==='seller') await Promise.all([loadSellerListings(),loadSellerQuotes()]);}));
+  $('#refresh-orders').addEventListener('click',()=>run($('#refresh-orders'),loadBuyerOrders));
+  $('#refresh-seller').addEventListener('click',()=>run($('#refresh-seller'),async()=>{if(user?.role==='seller') await Promise.all([loadSellerListings(),loadSellerQuotes(),loadSellerOrders()]);}));
   async function init() {
     try { const result=await api('/api/auth/me');user=result.user;csrf=(await api('/api/auth/csrf')).csrfToken;$('#identity').textContent=`Signed in as ${user.displayName} · ${user.role}`; }
     catch { $('#identity').textContent='Browsing as a guest · Sign in via Account'; }
     if(user?.role==='seller') {$('#seller-gate').hidden=true;$('#seller-content').hidden=false;}
-    const tasks=[browse(),loadBuyerQuotes()];if(user?.role==='seller') tasks.push(loadSellerListings(),loadSellerQuotes());
+    const tasks=[browse(),loadBuyerQuotes(),loadBuyerOrders()];if(user?.role==='seller') tasks.push(loadSellerListings(),loadSellerQuotes(),loadSellerOrders());
     const results=await Promise.allSettled(tasks);const failed=results.find(r=>r.status==='rejected');if(failed) message(failed.reason.message,true);
   }
   init();

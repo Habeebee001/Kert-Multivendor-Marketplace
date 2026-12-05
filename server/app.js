@@ -10,7 +10,7 @@ const safeUser = user => ({ id: user.id, email: user.email, displayName: user.di
 const text = (value, min, max) => typeof value === 'string' && value.trim().length >= min && value.trim().length <= max;
 const validPassword = p => typeof p === 'string' && p.length >= 12 && Buffer.byteLength(p, 'utf8') <= 128;
 const validEmail = e => typeof e === 'string' && e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
-function createApp({ store, origin, secureCookies = false, trustProxy = false, mailer = null }) {
+function createApp({ store, origin, secureCookies = false, trustProxy = false, mailer = null, enableTestOrders = false }) {
   const app = express();
   // Vercel terminates TLS at its proxy; use the final forwarded hop for client IPs.
   if (trustProxy) app.set('trust proxy', 1);
@@ -249,6 +249,37 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
     const quote=await store.respondToQuote(req.session.id,req.params.id,decision);
     if (!quote) return res.status(409).json({ error:'Quote is unavailable, expired or already answered' });
     res.json({ quote });
+  }));
+  // Test-only. No production payments, fulfillment or personal addresses are accepted.
+  const testOrdersOnly = (req,res,next) => enableTestOrders ? next() : res.status(503).json({error:'Test orders are unavailable in this environment'});
+  app.post('/api/test-orders', testOrdersOnly, auth, csrf, asyncRoute(async (req,res) => {
+    const {kind,listingId,variantId,quantity,quoteId,country,requestKey}=req.body || {};
+    if (!['product','quote'].includes(kind) || !['US','UK'].includes(country) || !uuid(requestKey)) return res.status(400).json({error:'Invalid test order details'});
+    let input;
+    if (kind==='product') {
+      if (!uuid(listingId) || !uuid(variantId) || !whole(quantity,1,100)) return res.status(400).json({error:'Invalid test order details'});
+      input={kind,listingId,variantId,quantity,country,requestKey};
+    } else {
+      if (!uuid(quoteId)) return res.status(400).json({error:'Invalid test order details'});
+      input={kind,quoteId,country,requestKey};
+    }
+    const result=await store.createTestOrder(req.session.id,input);
+    if (!result || result.conflict) return res.status(409).json({error:result?.conflict ? 'Request key already used with different details' : 'Test order is unavailable, out of stock, or outside the selected market'});
+    res.status(result.replayed?200:201).json({order:result.order,replayed:result.replayed});
+  }));
+  app.get('/api/test-orders/mine', testOrdersOnly, auth, asyncRoute(async (req,res) => res.json({orders:await store.listTestOrders(req.session.id,false)})));
+  app.get('/api/seller/test-orders', testOrdersOnly, auth, seller, asyncRoute(async (req,res) => res.json({orders:await store.listTestOrders(req.session.id,true)})));
+  app.post('/api/test-orders/:id/cancel', testOrdersOnly, auth, csrf, asyncRoute(async (req,res) => {
+    if (!uuid(req.params.id)) return res.status(400).json({error:'Invalid test order ID'});
+    const order=await store.closeTestOrder(req.session.id,req.params.id,false);
+    if (!order) return res.status(409).json({error:'Test order is unavailable or already closed'});
+    res.json({order});
+  }));
+  app.post('/api/seller/test-orders/:id/decline', testOrdersOnly, auth, csrf, seller, asyncRoute(async (req,res) => {
+    if (!uuid(req.params.id)) return res.status(400).json({error:'Invalid test order ID'});
+    const order=await store.closeTestOrder(req.session.id,req.params.id,true);
+    if (!order) return res.status(409).json({error:'Test order is unavailable or already closed'});
+    res.json({order});
   }));
   app.use((err, req, res, next) => {
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error:'Invalid JSON' });

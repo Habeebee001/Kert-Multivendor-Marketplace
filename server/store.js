@@ -1,6 +1,8 @@
 const { randomUUID } = require('node:crypto');
+const { createOrderStore } = require('./orders');
 function createStore(pool) {
   return {
+    ...createOrderStore(pool),
     async incrementAuthLimit(keyHash, windowMs) {
       // Bounded opportunistic cleanup; avoid retaining expired hashed network identifiers indefinitely.
       if (Math.random() < 0.01) await pool.query("DELETE FROM auth_rate_limits WHERE key_hash IN (SELECT key_hash FROM auth_rate_limits WHERE expires_at < now() ORDER BY expires_at LIMIT 250)");
