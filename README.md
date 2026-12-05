@@ -77,3 +77,7 @@ Vercel preview hostnames can vary: requests from a different origin than `APP_OR
 ## Media storage recommendation
 
 Use PostgreSQL for transactional marketplace data and metadata, not image bytes. For media, start with an object storage service such as Cloudflare R2 behind its CDN (Amazon S3 plus CloudFront is a strong alternative). Keep public listing images separate from private attachments; serve private files using short-lived authorized URLs. Use direct, narrowly scoped uploads, enforce size/type limits and malware scanning, strip sensitive metadata, generate optimized responsive variants, and use caching/versioned object keys. Limit who can upload and read, and configure backups, retention, deletion and monitoring. Capacity and performance depend on actual traffic, file sizes, caching, region and provider quotas; compare storage, request, CDN/egress and image-processing costs before committing. No storage provider has been provisioned or integrated yet.
+
+## Stakeholders and backend workflow
+
+See [backend roles and workflows](docs/backend-workflows.md) for the four stakeholder journeys, current permissions and remaining work. `POST /api/superadmin/administrators/:id/role` requires a superadmin session, CSRF token and `{role: "administrator" | "buyer", reason}`. It changes only existing buyer/administrator accounts, revokes the target's sessions and records an audit event. There is no production superadmin bootstrap or user-directory endpoint yet.

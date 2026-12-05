@@ -41,6 +41,27 @@ async function exerciseDatabase(pool, { concurrent = false } = {}) {
   assert.equal((await buyer.get('/api/auth/me').expect(200)).body.user.role,'seller');
   await staff.post(`/api/admin/seller-applications/${id}/decision`).set('X-CSRF-Token',staffReg.body.csrfToken).send({decision:'rejected',reason:'Too late'}).expect(409);
   assert.equal((await pool.query('SELECT * FROM audit_events WHERE subject_id=$1',[id])).rows.length,1);
+  // Staff cannot promote themselves; only a superadmin may assign administrators.
+  const root=request.agent(app), candidate=request.agent(app);
+  const rootReg=await root.post('/api/auth/register').send({email:'root@example.test',password,displayName:'Root'}).expect(201);
+  const candidateReg=await candidate.post('/api/auth/register').send({email:'candidate@example.test',password,displayName:'Candidate'}).expect(201);
+  await pool.query("UPDATE users SET role='superadmin' WHERE id=$1",[rootReg.body.user.id]);
+  const candidateId=candidateReg.body.user.id;
+  const rolePath=`/api/superadmin/administrators/${candidateId}/role`;
+  await staff.post(rolePath).set('X-CSRF-Token',staffReg.body.csrfToken).send({role:'administrator',reason:'Staff appointment'}).expect(403);
+  await candidate.post(rolePath).set('X-CSRF-Token',candidateReg.body.csrfToken).send({role:'administrator',reason:'Staff appointment'}).expect(403);
+  await root.post(rolePath).send({role:'administrator',reason:'Staff appointment'}).expect(403);
+  await root.post(`/api/superadmin/administrators/${buyerId}/role`).set('X-CSRF-Token',rootReg.body.csrfToken).send({role:'administrator',reason:'Staff appointment'}).expect(409);
+  await root.post(rolePath).set('X-CSRF-Token',rootReg.body.csrfToken).send({role:'superadmin',reason:'Staff appointment'}).expect(400);
+  await root.post(rolePath).set('X-CSRF-Token',rootReg.body.csrfToken).send({role:'administrator',reason:'Staff appointment'}).expect(200);
+  await candidate.get('/api/auth/me').expect(401);
+  const candidateLogin=await candidate.post('/api/auth/login').send({email:'candidate@example.test',password}).expect(200);
+  assert.equal(candidateLogin.body.user.role,'administrator');
+  await candidate.get('/api/admin/seller-applications').expect(200);
+  await root.post(rolePath).set('X-CSRF-Token',rootReg.body.csrfToken).send({role:'buyer',reason:'Access removed'}).expect(200);
+  await candidate.get('/api/auth/me').expect(401);
+  const auditRoles=(await pool.query("SELECT details FROM audit_events WHERE subject_id=$1 AND action='administrator.role_changed' ORDER BY created_at",[candidateId])).rows;
+  assert.equal(auditRoles.length,2); assert.equal(auditRoles[0].details.newRole,'administrator'); assert.equal(auditRoles[1].details.newRole,'buyer');
   const product={kind:'product',title:'Linen Shirt',description:'A breathable linen shirt.',category:'Shirts',variants:[{name:'Natural medium',size:'M',color:'Natural',priceMinor:4900,stock:5}]};
   const service={kind:'service',title:'Custom tailoring',description:'A custom tailored garment.',category:'Tailoring',packages:[{name:'Standard',description:'Made to your measurements.',priceMinor:12500,deliveryDays:14,revisions:1}]};
   await staff.post('/api/seller/listings').set('X-CSRF-Token',staffReg.body.csrfToken).send(product).expect(403);

@@ -99,6 +99,17 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false })
   const seller = (req,res,next) => req.session.role === 'seller' ? next() : res.status(403).json({ error:'Seller access required' });
   const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
   const whole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+  // Only a superadmin can grant or revoke administrator access. Never promote sellers
+  // or other superadmins; seller access is tied to a separately managed store.
+  app.post('/api/superadmin/administrators/:id/role', auth, csrf, asyncRoute(async (req,res) => {
+    if (req.session.role !== 'superadmin') return res.status(403).json({ error:'Superadmin access required' });
+    const { role, reason } = req.body || {};
+    if (!uuid(req.params.id) || !['buyer','administrator'].includes(role) || !text(reason,3,500)) return res.status(400).json({ error:'Invalid role change' });
+    const user = await store.setAdministrator(req.session.id,req.params.id,role,reason.trim());
+    if (!user) return res.status(409).json({ error:'Role change is not permitted or user is unavailable' });
+    res.json({ user });
+  }));
+
   app.post('/api/seller/listings', auth, csrf, seller, asyncRoute(async (req,res) => {
     const { kind, title, description, category, variants, packages } = req.body || {};
     if (!['product','service'].includes(kind) || !text(title,3,120) || !text(description,10,2000) || !text(category,2,80)) return res.status(400).json({ error:'Invalid listing details' });

@@ -17,6 +17,24 @@ function createStore(pool) {
     },
     async getApplication(userId) { return (await pool.query('SELECT id,store_name,market,description,status,decision_reason,created_at,decided_at FROM seller_applications WHERE user_id=$1', [userId])).rows[0]; },
     async listApplications() { return (await pool.query("SELECT id,user_id,store_name,market,description,status,created_at FROM seller_applications WHERE status='pending' ORDER BY created_at LIMIT 100")).rows; },
+    async setAdministrator(actorId, userId, role, reason) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        // Lock both users in a stable order and re-check authorization inside the transaction.
+        const rows = (await client.query('SELECT id,role FROM users WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE', [[actorId,userId]])).rows;
+        const actor = rows.find(row => row.id === actorId);
+        const target = rows.find(row => row.id === userId);
+        if (!actor || actor.role !== 'superadmin' || !target || actorId === userId || !['buyer','administrator'].includes(target.role) || target.role === role) {
+          await client.query('ROLLBACK'); return null;
+        }
+        await client.query('UPDATE users SET role=$1 WHERE id=$2', [role,userId]);
+        // Revoke active sessions whenever privileged access changes.
+        await client.query('DELETE FROM sessions WHERE user_id=$1', [userId]);
+        await client.query('INSERT INTO audit_events (id,actor_id,action,subject_id,details) VALUES ($1,$2,$3,$4,$5)', [randomUUID(),actorId,'administrator.role_changed',userId,JSON.stringify({previousRole:target.role,newRole:role,reason})]);
+        await client.query('COMMIT'); return {id:userId,role};
+      } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    },
     async createListing(userId, input) {
       const client = await pool.connect();
       try {
