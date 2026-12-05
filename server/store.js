@@ -23,6 +23,7 @@ function createStore(pool) {
     },
     async updateCsrf(tokenHash, csrfHash) { await pool.query('UPDATE sessions SET csrf_hash=$1 WHERE token_hash=$2 AND expires_at>now()', [csrfHash, tokenHash]); },
     async deleteSession(tokenHash) { await pool.query('DELETE FROM sessions WHERE token_hash=$1', [tokenHash]); },
+    async deleteAllSessions(userId) { await pool.query('DELETE FROM sessions WHERE user_id=$1', [userId]); },
     async createApplication(userId, input) {
       return (await pool.query('INSERT INTO seller_applications (id,user_id,store_name,market,description) VALUES ($1,$2,$3,$4,$5) RETURNING id,store_name,market,description,status,created_at', [randomUUID(),userId,input.storeName,input.market,input.description])).rows[0];
     },

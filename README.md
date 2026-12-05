@@ -28,7 +28,7 @@ The Node service serves the explicitly allowlisted storefront and account files 
 
 - `POST /api/auth/register`: `{email, password, displayName}`; creates a buyer (client-supplied roles are ignored). Passwords must be at least 12 characters and at most 128 UTF-8 bytes. Email addresses are normalized to lowercase.
 - `POST /api/auth/login`: `{email, password}`; returns user and CSRF token, sets an HTTP-only, SameSite Strict session cookie.
-- `GET /api/auth/me`, `GET /api/auth/csrf`, `POST /api/auth/logout`.
+- `GET /api/auth/me`, `GET /api/auth/csrf`, `POST /api/auth/logout`, and `POST /api/auth/logout-all` to revoke all of the signed-in account’s sessions (requires CSRF).
 - `POST /api/seller-applications`: `{storeName, market: "US" | "UK", description}`; `GET /api/seller-applications/me` retrieves the caller's application. One application per account is currently supported; reapplication is not yet implemented.
 - `GET /api/admin/seller-applications`; `POST /api/admin/seller-applications/:id/decision` with `{decision: "approved" | "rejected", reason}`. Administrators and superadmins can review. Approval atomically creates a store, grants seller role and records an audit event. Rejected decisions are also audited.
 

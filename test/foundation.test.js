@@ -15,6 +15,7 @@ function memoryStore() {
     async findSession(hash) { const s=sessions.get(hash),u=s && users.find(u=>u.id===s.userId); return u && s.expiresAt>Date.now() ? {...u,csrf_hash:s.csrfHash} : null; },
     async updateCsrf(hash,csrfHash) { sessions.get(hash).csrfHash=csrfHash; },
     async deleteSession(hash) { sessions.delete(hash); },
+    async deleteAllSessions(userId) { for (const [key,session] of sessions) if (session.userId===userId) sessions.delete(key); },
     async createApplication(id,input) { if(applications.some(a=>a.user_id===id)) throw Object.assign(new Error('duplicate'),{code:'23505'});const a={id:randomUUID(),user_id:id,store_name:input.storeName,market:input.market,description:input.description,status:'pending'};applications.push(a);return a; },
     async getApplication(id) { return applications.find(a=>a.user_id===id); },
     async listApplications() { return applications.filter(a=>a.status==='pending'); },
@@ -61,4 +62,18 @@ test('authentication rate limit is shared across app instances and fails closed'
   await request(two).post('/api/auth/register').send(details).expect(429);
   store.incrementAuthLimit=async () => { throw new Error('database unavailable'); };
   await request(one).post('/api/auth/login').send(details).expect(500);
+});
+
+test('sign out all devices requires CSRF and revokes only the caller sessions', async () => {
+  const app=createApp({store:memoryStore(),origin:'http://localhost:3000'});
+  const first=request.agent(app),second=request.agent(app),other=request.agent(app);
+  const registered=await first.post('/api/auth/register').send(details).expect(201);
+  await second.post('/api/auth/login').send({email:details.email,password:details.password}).expect(200);
+  await other.post('/api/auth/register').send({...details,email:'other@example.com'}).expect(201);
+  await first.post('/api/auth/logout-all').expect(403);
+  await second.get('/api/auth/me').expect(200);
+  await first.post('/api/auth/logout-all').set('X-CSRF-Token',registered.body.csrfToken).expect(204);
+  await first.get('/api/auth/me').expect(401);
+  await second.get('/api/auth/me').expect(401);
+  await other.get('/api/auth/me').expect(200);
 });

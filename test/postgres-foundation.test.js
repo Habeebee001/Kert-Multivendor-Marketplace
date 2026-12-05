@@ -150,6 +150,12 @@ async function exerciseDatabase(pool, { concurrent = false } = {}) {
   await customer.post(`/api/quotes/${expiredQuote.id}/respond`).set('X-CSRF-Token',customerCsrf).send({decision:'accepted'}).expect(409);
   assert.equal((await pool.query('SELECT status FROM quote_requests WHERE id=$1',[expiredRequest.id])).rows[0].status,'quoted');
   assert.equal((await request(app).get(`/api/listings/${serviceId}?market=UK`).expect(200)).body.listing.requirements,undefined);
+  const secondCustomer=request.agent(app);
+  await secondCustomer.post('/api/auth/login').send({email:'customer@example.test',password}).expect(200);
+  await customer.post('/api/auth/logout-all').set('X-CSRF-Token',customerCsrf).expect(204);
+  await secondCustomer.get('/api/auth/me').expect(401);
+  assert.equal((await pool.query('SELECT * FROM sessions WHERE user_id=$1',[customerReg.body.user.id])).rows.length,0);
+  await buyer.get('/api/auth/me').expect(200);
   await buyer.post('/api/auth/logout').set('X-CSRF-Token',buyerCsrf).expect(204);
   assert.equal((await pool.query('SELECT * FROM sessions WHERE user_id=$1',[buyerId])).rows.length,0);
 }

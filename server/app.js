@@ -81,6 +81,12 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false })
   app.post('/api/auth/logout', auth, csrf, asyncRoute(async (req,res) => {
     await store.deleteSession(req.sessionHash); res.clearCookie('kert_session', { ...cookieOptions, maxAge:undefined }); res.sendStatus(204);
   }));
+  // Explicitly revoke all devices; the current session is revoked too.
+  app.post('/api/auth/logout-all', auth, csrf, asyncRoute(async (req,res) => {
+    await store.deleteAllSessions(req.session.id);
+    res.clearCookie('kert_session', { ...cookieOptions, maxAge:undefined });
+    res.sendStatus(204);
+  }));
   app.post('/api/seller-applications', auth, csrf, asyncRoute(async (req,res) => {
     if (req.session.role !== 'buyer') return res.status(403).json({ error:'Only buyers may apply' });
     const { storeName, market, description } = req.body || {};

@@ -73,6 +73,11 @@
     catch (error) { status(error.message, true); } finally { $('#auth-submit').disabled=false; }
   });
   $('#logout').addEventListener('click', async () => { try { await api('/api/auth/logout',{method:'POST',csrf:true}); showSignedOut(); status('You have signed out.'); } catch(error) { status(error.message,true); } });
+  $('#logout-all').addEventListener('click', async () => {
+    if (!window.confirm('Sign out of Kert on all devices?')) return;
+    try { await api('/api/auth/logout-all',{method:'POST',csrf:true}); showSignedOut(); status('All devices have been signed out.'); }
+    catch(error) { status(error.message,true); }
+  });
   $('#application-form').addEventListener('submit', async event => {
     event.preventDefault(); const button=event.currentTarget.querySelector('button'); button.disabled=true;
     try { await api('/api/seller-applications',{method:'POST',csrf:true,body:Object.fromEntries(new FormData(event.currentTarget))}); await loadOwnApplication(); status('Your application has been submitted.'); }
