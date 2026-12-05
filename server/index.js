@@ -8,7 +8,7 @@ if (origin.origin !== process.env.APP_ORIGIN || !['http:', 'https:'].includes(or
 if (process.env.NODE_ENV === 'production' && origin.protocol !== 'https:') throw new Error('Production APP_ORIGIN must use HTTPS');
 const pool = new Pool({ connectionString:process.env.DATABASE_URL });
 const app = createApp({ store:createStore(pool), origin:origin.origin, secureCookies:process.env.NODE_ENV === 'production' });
-const staticFiles = { '/': 'index.html', '/account': 'account.html', '/account.html': 'account.html', '/styles.css': 'styles.css', '/account.css': 'account.css', '/app.js': 'app.js', '/account.js': 'account.js', '/assets/kert-editorial.jpg': 'assets/kert-editorial.jpg' };
+const staticFiles = { '/': 'index.html', '/account': 'account.html', '/account.html': 'account.html', '/styles.css': 'styles.css', '/account.css': 'account.css', '/app.js': 'app.js', '/account.js': 'account.js', '/marketplace.html': 'marketplace.html', '/marketplace.css': 'marketplace.css', '/marketplace.js': 'marketplace.js', '/assets/kert-editorial.jpg': 'assets/kert-editorial.jpg' };
 for (const [route, file] of Object.entries(staticFiles)) app.get(route, (req, res) => res.sendFile(path.join(__dirname, '..', file)));
 const server = app.listen(Number(process.env.PORT || 3001), '0.0.0.0', () => console.log(`Kert API listening on port ${server.address().port}`));
 for (const signal of ['SIGTERM','SIGINT']) process.on(signal, () => server.close(() => pool.end().finally(() => process.exit(0))));

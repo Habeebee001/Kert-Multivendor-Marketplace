@@ -1,0 +1,47 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { JSDOM } = require('jsdom');
+const html = readFileSync('marketplace.html','utf8');
+const script = readFileSync('marketplace.js','utf8');
+const wait = async () => { for(let i=0;i<8;i++) await new Promise(resolve=>setImmediate(resolve)); };
+function setup(role) {
+  const dom=new JSDOM(html,{url:'https://preview.example/marketplace.html',runScripts:'outside-only'});
+  const calls=[]; const w=dom.window; w.confirm=()=>true; w.HTMLElement.prototype.scrollIntoView=()=>{};
+  w.fetch=async (path,options={})=>{
+    calls.push({path,options});
+    let data;
+    if(path==='/api/auth/me') data={user:{displayName:'Test',role}};
+    else if(path==='/api/auth/csrf') data={csrfToken:'csrf-test'};
+    else if(path.startsWith('/api/listings?')) data={listings:[{id:'listing-id',kind:'service',title:'<img src=x onerror=alert(1)>',category:'Tailoring',store_name:'Store',currency:'USD',starting_price_minor:2500}]};
+    else if(path.startsWith('/api/listings/listing-id?')) data={listing:{id:'listing-id',kind:'service',title:'Tailoring',description:'A service description',store_name:'Store',market:'US',currency:'USD',packages:[{name:'Basic',description:'A package description',price_minor:2500,delivery_days:7,revisions:1}]}};
+    else if(path==='/api/quote-requests/mine') data={requests:[]};
+    else if(path==='/api/seller/listings' && options.method==='GET') data={listings:[{id:'draft-id',title:'My draft',kind:'product',market:'US',status:'draft'}]};
+    else if(path==='/api/seller/quote-requests' && options.method==='GET') data={requests:[{id:'request-id',title:'Tailoring',market:'US',status:'open',requirements:'Make a jacket'}]};
+    else data={};
+    return {ok:true,status:200,json:async()=>data};
+  };
+  w.eval(script); return {dom,w,calls};
+}
+test('seller workspace renders safe listing text and can publish and quote',async()=>{
+  const {dom,w,calls}=setup('seller'); await wait(); const d=w.document;
+  assert.equal(d.querySelector('#seller-content').hidden,false);
+  assert.equal(d.querySelector('#listings img'),null);
+  assert.match(d.querySelector('#listings').textContent,/<img/);
+  assert.equal(d.querySelector('#previous').disabled,true); assert.equal(d.querySelector('#next').disabled,true);
+  d.querySelector('#seller-listings button').click(); await wait();
+  const publish=calls.find(c=>c.path==='/api/seller/listings/draft-id/publish'); assert.equal(publish.options.headers['X-CSRF-Token'],'csrf-test');
+  const form=d.querySelector('#seller-quotes form'); assert.ok(form);
+  form.elements.scope.value='A custom jacket';form.elements.priceMinor.value='2500';
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); await wait();
+  const quote=calls.find(c=>c.path==='/api/seller/quote-requests/request-id/quote'); assert.equal(JSON.parse(quote.options.body).priceMinor,2500);assert.equal(quote.options.headers['X-CSRF-Token'],'csrf-test');
+  dom.window.close();
+});
+test('buyer can request a custom quote from a listing',async()=>{
+  const {dom,w,calls}=setup('buyer');await wait(); const d=w.document;
+  d.querySelector('#listings button').click();await wait();
+  const form=d.querySelector('#detail form'); assert.ok(form);form.elements.requirements.value='A simple tailored jacket';
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait();
+  const request=calls.find(c=>c.path==='/api/quote-requests');assert.equal(JSON.parse(request.options.body).market,'US');assert.equal(request.options.headers['X-CSRF-Token'],'csrf-test');
+  dom.window.close();
+});
