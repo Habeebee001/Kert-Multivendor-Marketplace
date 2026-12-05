@@ -50,7 +50,7 @@ Prices are integer minor units: USD cents for US stores and GBP pence for UK sto
 
 Requests are visible only to the buyer and the relevant seller through these endpoints. Do not include real measurements or other sensitive personal data in this prototype: encryption, retention, attachments, moderation access and privacy controls need further work. The selected market is client-supplied and is not proof of buyer location; cross-border eligibility still needs verification before any transactions. Expired offers remain stored as offered with a past expiry; replacement, withdrawal, cancellation and expiry cleanup are not implemented. There is no quote UI or notification delivery yet.
 
-Roles are checked against the database for every request, not trusted from the client. At this stage each user has one role; a seller retains the ability to use buyer functionality when that is built. No public route grants staff access. For local development only, create a normal account and manually grant it `superadmin` in the local database using an authenticated database administrator. Production staff provisioning, administrator permission assignment and auditing of role changes require a reviewed operational process and are not implemented.
+Roles are checked against the database for every request, not trusted from the client. At this stage each user has one role; a seller retains the ability to use buyer functionality when that is built. No public route grants staff access. A one-time operator CLI can bootstrap a superadmin in the branch preview only, as described below. Production staff provisioning requires a separately reviewed operational process and is not implemented.
 
 ## Production readiness — important
 
@@ -80,6 +80,12 @@ Use PostgreSQL for transactional marketplace data and metadata, not image bytes.
 
 ## Stakeholders and backend workflow
 
-See [backend roles and workflows](docs/backend-workflows.md) for the four stakeholder journeys, current permissions and remaining work. `POST /api/superadmin/administrators/:id/role` requires a superadmin session, CSRF token and `{role: "administrator" | "buyer", reason}`. It changes only existing buyer/administrator accounts, revokes the target's sessions and records an audit event. There is no production superadmin bootstrap or user-directory endpoint yet.
+See [backend roles and workflows](docs/backend-workflows.md) for the four stakeholder journeys, current permissions and remaining work. `POST /api/superadmin/administrators/:id/role` requires a superadmin session, CSRF token and `{role: "administrator" | "buyer", reason}`. It changes only existing buyer/administrator accounts, revokes the target's sessions and records an audit event. There is no production superadmin bootstrap or user-directory endpoint yet; preview bootstrap is operator-only.
 
 Authentication login and registration share a fixed-window limit of 20 requests per 15 minutes per normalized client IP. The database stores hashed keys, uses atomic updates and denies authentication if the limiter database fails. This is not a substitute for account-level abuse detection or MFA; shared IPs may be rate-limited together.
+
+## Preview-only superadmin bootstrap
+
+For a protected **development preview with test accounts only**, an authorized database operator may promote an existing buyer after independently confirming the account ID and ownership. Email ownership is not yet verified by the app, and staff MFA is not implemented; do not use real personal data or use this process for production. Obtain the user UUID through an authorized database query against `kert_preview_4df54135.users`, and connect only to the intended preview database. Never share database credentials in chat or place them in shell history.
+
+With `DATABASE_URL` already securely supplied in the environment, run `CONFIRM_PREVIEW_SUPERADMIN=I_UNDERSTAND_PREVIEW_ONLY node scripts/provision-preview-superadmin.js <user-uuid>`. The command is explicitly scoped to the fixed preview schema, promotes only a buyer, refuses when any superadmin exists, revokes the target's sessions and records a system audit event in one transaction. Bootstrap attempts serialize via a table lock. This is not an account recovery mechanism; a lost superadmin requires a separately reviewed database-operator procedure. Schema isolation is not a security boundary; anyone with sufficient database privileges could bypass these checks.
