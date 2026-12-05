@@ -7,7 +7,7 @@ const { Pool }=require('pg');
 const request=require('supertest');
 const { createStore }=require('../server/store');
 const { createApp }=require('../server/app');
-const migrations=['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql','006_test_orders.sql'];
+const migrations=['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql','006_test_orders.sql','007_inventory_revision.sql'];
 async function exercise(pool,{concurrent=false}={}) {
   const app=createApp({store:createStore(pool),origin:'http://localhost:3001',enableTestOrders:true});
   const disabled=createApp({store:createStore(pool),origin:'http://localhost:3001'});
@@ -31,13 +31,20 @@ async function exercise(pool,{concurrent=false}={}) {
   await buyer.agent.post('/api/test-orders').set('X-CSRF-Token',buyer.csrf).send({...body,quantity:1}).expect(409);
   await other.agent.post('/api/test-orders').set('X-CSRF-Token',other.csrf).send({...body,requestKey:randomUUID()}).expect(409);
   assert.equal((await pool.query('SELECT stock FROM product_variants WHERE id=$1',[variant.id])).rows[0].stock,1);
+  const edit={kind:'product',name:'Classic',size:'M',color:'Blue',priceMinor:2500,stock:3,expectedRevision:variant.revision};
+  await seller.agent.post(`/api/seller/listings/${listing.id}/options/${variant.id}`).set('X-CSRF-Token',seller.csrf).send({...edit,expectedRevision:undefined}).expect(400);
+  await seller.agent.post(`/api/seller/listings/${listing.id}/options/${variant.id}`).set('X-CSRF-Token',seller.csrf).send(edit).expect(409);
+  assert.equal((await pool.query('SELECT stock FROM product_variants WHERE id=$1',[variant.id])).rows[0].stock,1);
   assert.equal((await other.agent.get('/api/test-orders/mine')).body.orders.length,0);
   await other.agent.post(`/api/test-orders/${created.id}/cancel`).set('X-CSRF-Token',other.csrf).expect(409);
   assert.equal((await seller.agent.get('/api/seller/test-orders').expect(200)).body.orders.length,1);
   await seller.agent.post(`/api/seller/test-orders/${created.id}/decline`).set('X-CSRF-Token',seller.csrf).expect(200);
   await buyer.agent.post(`/api/test-orders/${created.id}/cancel`).set('X-CSRF-Token',buyer.csrf).expect(409);
   assert.equal((await pool.query('SELECT stock FROM product_variants WHERE id=$1',[variant.id])).rows[0].stock,3);
-  await seller.agent.post(`/api/seller/listings/${listing.id}/options/${variant.id}`).set('X-CSRF-Token',seller.csrf).send({kind:'product',name:'Changed',size:'L',color:'Red',priceMinor:5000,stock:3}).expect(200);
+  // Even though stock returned to its previous value, the old revision remains stale.
+  await seller.agent.post(`/api/seller/listings/${listing.id}/options/${variant.id}`).set('X-CSRF-Token',seller.csrf).send(edit).expect(409);
+  const fresh=(await seller.agent.get(`/api/seller/listings/${listing.id}`)).body.listing.variants[0];
+  await seller.agent.post(`/api/seller/listings/${listing.id}/options/${variant.id}`).set('X-CSRF-Token',seller.csrf).send({kind:'product',name:'Changed',size:'L',color:'Red',priceMinor:5000,stock:3,expectedRevision:fresh.revision}).expect(200);
   const stored=(await buyer.agent.get('/api/test-orders/mine')).body.orders[0];assert.equal(stored.terms.color,'Blue');assert.equal(Number(stored.total_minor),5000);
   const cancelled=(await buyer.agent.post('/api/test-orders').set('X-CSRF-Token',buyer.csrf).send({...body,quantity:1,requestKey:randomUUID()}).expect(201)).body.order;
   await buyer.agent.post(`/api/test-orders/${cancelled.id}/cancel`).set('X-CSRF-Token',buyer.csrf).expect(200);
@@ -53,6 +60,13 @@ async function exercise(pool,{concurrent=false}={}) {
   const quoteOrder=(await buyer.agent.post('/api/test-orders').set('X-CSRF-Token',buyer.csrf).send(qb).expect(201)).body.order;assert.equal(quoteOrder.terms.scope,'Create a tailored jacket');
   await buyer.agent.post('/api/test-orders').set('X-CSRF-Token',buyer.csrf).send({...qb,requestKey:randomUUID()}).expect(409);
   if(concurrent) {
+    const before=(await seller.agent.get(`/api/seller/listings/${listing.id}`)).body.listing.variants[0];
+    const [ordered,edited]=await Promise.all([
+      buyer.agent.post('/api/test-orders').set('X-CSRF-Token',buyer.csrf).send({...body,quantity:1,requestKey:randomUUID()}),
+      seller.agent.post(`/api/seller/listings/${listing.id}/options/${variant.id}`).set('X-CSRF-Token',seller.csrf).send({kind:'product',name:before.name,size:before.size,color:before.color,priceMinor:before.price_minor,stock:before.stock,expectedRevision:before.revision})
+    ]);
+    assert.equal(ordered.status,201);assert.ok([200,409].includes(edited.status));
+    assert.equal((await pool.query('SELECT stock FROM product_variants WHERE id=$1',[variant.id])).rows[0].stock,2);
     await pool.query('UPDATE product_variants SET stock=1 WHERE id=$1',[variant.id]);
     const responses=await Promise.all([buyer,other].map(u=>u.agent.post('/api/test-orders').set('X-CSRF-Token',u.csrf).send({...body,quantity:1,requestKey:randomUUID()})));
     assert.deepEqual(responses.map(r=>r.status).sort(),[201,409]);assert.equal((await pool.query('SELECT stock FROM product_variants WHERE id=$1',[variant.id])).rows[0].stock,0);

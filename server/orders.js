@@ -16,7 +16,7 @@ function createOrderStore(pool) {
           // Lock listing before variant; unpublish and seller edits must complete before selection.
           listing=(await client.query("SELECT l.id,l.title,s.owner_id,s.name AS seller_name,s.market FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$1 AND l.kind='product' AND l.status='published' AND s.market=$2 AND s.owner_id<>$3 FOR UPDATE OF l",[input.listingId,input.country,buyerId])).rows[0];
           if (!listing) { await client.query('ROLLBACK'); return null; }
-          const variant=(await client.query('UPDATE product_variants SET stock=stock-$3 WHERE id=$1 AND listing_id=$2 AND stock >= $3 RETURNING id,name,size,color,price_minor',[input.variantId,listing.id,input.quantity])).rows[0];
+          const variant=(await client.query('UPDATE product_variants SET stock=stock-$3,revision=revision+1 WHERE id=$1 AND listing_id=$2 AND stock >= $3 RETURNING id,name,size,color,price_minor',[input.variantId,listing.id,input.quantity])).rows[0];
           if (!variant) { await client.query('ROLLBACK'); return null; }
           variantId=variant.id; quantity=input.quantity;price=variant.price_minor;terms={variantName:variant.name,size:variant.size,color:variant.color};currency=listing.market==='US'?'USD':'GBP';
         } else {
@@ -38,7 +38,7 @@ function createOrderStore(pool) {
         await client.query('BEGIN');
         const order=(await client.query(`UPDATE test_orders SET status=$3,updated_at=now() WHERE id=$1 AND ${seller?'seller_id':'buyer_id'}=$2 AND status='pending' RETURNING id,kind,variant_id,quantity,status`,[orderId,userId,seller?'declined':'cancelled'])).rows[0];
         if (!order) { await client.query('ROLLBACK'); return null; }
-        if (order.kind==='product') await client.query('UPDATE product_variants SET stock=stock+$2 WHERE id=$1',[order.variant_id,order.quantity]);
+        if (order.kind==='product') await client.query('UPDATE product_variants SET stock=stock+$2,revision=revision+1 WHERE id=$1',[order.variant_id,order.quantity]);
         await client.query('COMMIT'); return {id:order.id,status:order.status};
       } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
     }

@@ -211,12 +211,12 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
     res.json({listing});
   }));
   app.post(['/api/seller/listings/:id/options','/api/seller/listings/:id/options/:optionId'], auth, csrf, seller, asyncRoute(async (req,res) => {
-    const {kind,name,size,color,priceMinor,stock,description,deliveryDays,revisions}=req.body || {};
+    const {kind,name,size,color,priceMinor,stock,expectedRevision,description,deliveryDays,revisions}=req.body || {};
     if (!uuid(req.params.id) || (req.params.optionId !== undefined && !uuid(req.params.optionId)) || !['product','service'].includes(kind) || !text(name,1,80) || !whole(priceMinor,0,100000000)) return res.status(400).json({error:'Invalid option details'});
     let item;
     if (kind==='product') {
-      if (!text(size,1,40) || !text(color,1,40) || !whole(stock,0,1000000)) return res.status(400).json({error:'Invalid product variant'});
-      item={name:name.trim(),size:size.trim(),color:color.trim(),priceMinor,stock};
+      if (!text(size,1,40) || !text(color,1,40) || !whole(stock,0,1000000) || (req.params.optionId && !whole(expectedRevision,0,2147483646))) return res.status(400).json({error:'Invalid product variant'});
+      item={name:name.trim(),size:size.trim(),color:color.trim(),priceMinor,stock,expectedRevision};
     } else {
       if (!text(description,10,1000) || !whole(deliveryDays,1,365) || !whole(revisions,0,100)) return res.status(400).json({error:'Invalid service package'});
       item={name:name.trim(),description:description.trim(),priceMinor,deliveryDays,revisions};
@@ -224,6 +224,7 @@ function createApp({ store, origin, secureCookies = false, trustProxy = false, m
     const option=req.params.optionId ? await store.updateListingOption(req.session.id,req.params.id,req.params.optionId,kind,item) : await store.addListingOption(req.session.id,req.params.id,kind,item);
     if (!option) return res.status(404).json({error:'Listing option not found'});
     if (option.limitReached) return res.status(409).json({error:'Maximum options reached'});
+    if (option.stale) return res.status(409).json({error:'Variant changed since you opened it. Reload the listing before editing stock.'});
     res.status(req.params.optionId ? 200 : 201).json({option});
   }));
   app.get('/api/listings', asyncRoute(async (req,res) => {

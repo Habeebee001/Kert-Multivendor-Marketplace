@@ -10,7 +10,7 @@ const { createApp }=require('../server/app');
 test('catalog management, authorization, option editing, search and publication lifecycle', {timeout:60000}, async()=>{
   const db=new PGlite();
   try {
-    for(const file of ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql']) await db.exec(await readFile(`db/${file}`,'utf8'));
+    for(const file of ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql','007_inventory_revision.sql']) await db.exec(await readFile(`db/${file}`,'utf8'));
     const pool={query:(sql,args)=>db.query(sql,args),connect:async()=>({query:(sql,args)=>db.query(sql,args),release(){}})};
     const app=createApp({store:createStore(pool),origin:'http://localhost:3001'});
     async function register(email,role,market) {
@@ -28,8 +28,8 @@ test('catalog management, authorization, option editing, search and publication 
     await seller.agent.post(`${path}/update`).send(product).expect(403);
     await other.agent.post(`${path}/update`).set('X-CSRF-Token',other.csrf).send(product).expect(404);
     await seller.agent.post(`${path}/update`).set('X-CSRF-Token',seller.csrf).send({title:'Updated linen shirt',description:'A new lovely linen shirt',category:'Essentials'}).expect(200);
-    await other.agent.post(`${path}/options/${variant.id}`).set('X-CSRF-Token',other.csrf).send(product.variants[0] && {...product.variants[0],kind:'product'}).expect(404);
-    await seller.agent.post(`${path}/options/${variant.id}`).set('X-CSRF-Token',seller.csrf).send({...product.variants[0],kind:'product',priceMinor:3000,stock:6}).expect(200);
+    await other.agent.post(`${path}/options/${variant.id}`).set('X-CSRF-Token',other.csrf).send(product.variants[0] && {...product.variants[0],kind:'product',expectedRevision:variant.revision}).expect(404);
+    await seller.agent.post(`${path}/options/${variant.id}`).set('X-CSRF-Token',seller.csrf).send({...product.variants[0],kind:'product',priceMinor:3000,stock:6,expectedRevision:variant.revision}).expect(200);
     await seller.agent.post(`${path}/options`).set('X-CSRF-Token',seller.csrf).send({...product.variants[0],kind:'product',name:'Large',size:'L',priceMinor:3500}).expect(201);
     assert.equal((await seller.agent.get(path)).body.listing.variants.length,2);
     await seller.agent.post(`${path}/publish`).set('X-CSRF-Token',seller.csrf).expect(200);

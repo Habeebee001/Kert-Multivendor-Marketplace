@@ -10,7 +10,7 @@ const { PGlite } = require('@electric-sql/pglite');
 const { Pool } = require('pg');
 const { createStore } = require('../server/store');
 const { createApp } = require('../server/app');
-const schemaPaths = ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql','006_test_orders.sql'].map(file => path.join(__dirname, '../db', file));
+const schemaPaths = ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql','006_test_orders.sql','007_inventory_revision.sql'].map(file => path.join(__dirname, '../db', file));
 
 async function exerciseDatabase(pool, { concurrent = false } = {}) {
   const store = createStore(pool);

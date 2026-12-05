@@ -126,7 +126,7 @@
     if(product) {
       field(form,'Size','size','text',{required:true,maxLength:40,value:item?.size || ''});
       field(form,'Color','color','text',{required:true,maxLength:40,value:item?.color || ''});
-      field(form,'Stock','stock','number',{required:true,min:0,max:1000000,step:1,value:item?.stock ?? 0});
+      field(form,'Available stock (excludes test reservations)','stock','number',{required:true,min:0,max:1000000,step:1,value:item?.stock ?? 0});
     } else {
       field(form,'Package description','description','textarea',{required:true,minLength:10,maxLength:1000,rows:3,value:item?.description || ''});
       field(form,'Delivery days','deliveryDays','number',{required:true,min:1,max:365,step:1,value:item?.delivery_days ?? 7});
@@ -136,7 +136,7 @@
     const submit=el('button',item?'Update option':'Add option');submit.type='submit';form.append(submit);
     form.addEventListener('submit',event=>{event.preventDefault();run(submit,async()=>{
       const f=form.elements, body={kind:listing.kind,name:f.name.value.trim(),priceMinor:Number(f.priceMinor.value)};
-      if(product) Object.assign(body,{size:f.size.value.trim(),color:f.color.value.trim(),stock:Number(f.stock.value)});
+      if(product) { Object.assign(body,{size:f.size.value.trim(),color:f.color.value.trim(),stock:Number(f.stock.value)}); if(item) body.expectedRevision=item.revision; }
       else Object.assign(body,{description:f.description.value.trim(),deliveryDays:Number(f.deliveryDays.value),revisions:Number(f.revisions.value)});
       const suffix=item?`/${encodeURIComponent(item.id)}`:'';
       await api(`/api/seller/listings/${encodeURIComponent(listing.id)}/options${suffix}`,{method:'POST',body});

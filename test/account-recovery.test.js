@@ -12,7 +12,7 @@ const { randomUUID } = require('node:crypto');
 test('verification and password recovery: expiration, single-use and session revocation', {timeout:60000}, async()=>{
   const db=new PGlite();
   try {
-    for(const file of ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql']) await db.exec(await readFile(`db/${file}`,'utf8'));
+    for(const file of ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql','007_inventory_revision.sql']) await db.exec(await readFile(`db/${file}`,'utf8'));
     const pool={query:(sql,args)=>db.query(sql,args),connect:async()=>({query:(sql,args)=>db.query(sql,args),release(){}})};
     const store=createStore(pool), sent=[];
     const app=createApp({store,origin:'http://localhost:3001',mailer:{sendAccountLink:async message=>sent.push(message)},authLimitSecret:'test-secret-with-at-least-32-characters'});
@@ -56,7 +56,7 @@ test('mailer uses configured origin and token fragment, never request host',asyn
 test('verification gate preserves recovery, blocks marketplace and staff until verified; email throttling is shared', {timeout:60000}, async()=>{
   const db=new PGlite();
   try {
-    for(const file of ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql']) await db.exec(await readFile(`db/${file}`,'utf8'));
+    for(const file of ['001_foundation.sql','002_catalog.sql','003_quotes.sql','004_auth_rate_limits.sql','005_account_tokens.sql','007_inventory_revision.sql']) await db.exec(await readFile(`db/${file}`,'utf8'));
     const pool={query:(sql,args)=>db.query(sql,args),connect:async()=>({query:(sql,args)=>db.query(sql,args),release(){}})};
     const store=createStore(pool),sent=[], mailer={sendAccountLink:async message=>sent.push(message)}, secret='a-secure-unique-secret-at-least-32-bytes';
     assert.throws(()=>createApp({store,origin:'http://localhost:3001',requireVerifiedEmail:true}),/configured mailer/);

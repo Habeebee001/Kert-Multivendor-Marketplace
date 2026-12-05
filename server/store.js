@@ -112,7 +112,7 @@ function createStore(pool) {
     async getOwnListing(userId, listingId) {
       const listing=(await pool.query('SELECT l.id,l.kind,l.title,l.description,l.category,l.status,s.market FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$1 AND s.owner_id=$2',[listingId,userId])).rows[0];
       if (!listing) return null;
-      if (listing.kind==='product') listing.variants=(await pool.query('SELECT id,name,size,color,price_minor,stock FROM product_variants WHERE listing_id=$1 ORDER BY name,id',[listingId])).rows;
+      if (listing.kind==='product') listing.variants=(await pool.query('SELECT id,name,size,color,price_minor,stock,revision FROM product_variants WHERE listing_id=$1 ORDER BY name,id',[listingId])).rows;
       else listing.packages=(await pool.query('SELECT id,name,description,price_minor,delivery_days,revisions FROM service_packages WHERE listing_id=$1 ORDER BY price_minor,id',[listingId])).rows;
       return listing;
     },
@@ -132,7 +132,12 @@ function createStore(pool) {
       } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
     },
     async updateListingOption(userId, listingId, optionId, kind, item) {
-      if (kind==='product') return (await pool.query("UPDATE product_variants SET name=$4,size=$5,color=$6,price_minor=$7,stock=$8 WHERE id=$1 AND listing_id=$2 AND EXISTS (SELECT 1 FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$2 AND l.kind='product' AND s.owner_id=$3) RETURNING id",[optionId,listingId,userId,item.name,item.size,item.color,item.priceMinor,item.stock])).rows[0];
+      if (kind==='product') {
+        const updated=(await pool.query("UPDATE product_variants SET name=$4,size=$5,color=$6,price_minor=$7,stock=$8,revision=revision+1 WHERE id=$1 AND listing_id=$2 AND revision=$9 AND EXISTS (SELECT 1 FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$2 AND l.kind='product' AND s.owner_id=$3) RETURNING id,revision",[optionId,listingId,userId,item.name,item.size,item.color,item.priceMinor,item.stock,item.expectedRevision])).rows[0];
+        if (updated) return updated;
+        const exists=(await pool.query("SELECT v.id FROM product_variants v JOIN listings l ON l.id=v.listing_id JOIN stores s ON s.id=l.store_id WHERE v.id=$1 AND l.id=$2 AND l.kind='product' AND s.owner_id=$3",[optionId,listingId,userId])).rows[0];
+        return exists ? {stale:true} : null;
+      }
       return (await pool.query("UPDATE service_packages SET name=$4,description=$5,price_minor=$6,delivery_days=$7,revisions=$8 WHERE id=$1 AND listing_id=$2 AND EXISTS (SELECT 1 FROM listings l JOIN stores s ON s.id=l.store_id WHERE l.id=$2 AND l.kind='service' AND s.owner_id=$3) RETURNING id",[optionId,listingId,userId,item.name,item.description,item.priceMinor,item.deliveryDays,item.revisions])).rows[0];
     },
     async browseListings(market, kind, limit, offset, query) {
